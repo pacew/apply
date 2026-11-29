@@ -1,0 +1,246 @@
+"""Tests for the auth store, the token primitives and the mailer.
+
+No database and no network: MySQLStore is tested against a patched
+live_data.run_mysql, and the mailer against a patched smtplib.
+"""
+
+import os
+import sys
+import unittest
+from unittest import mock
+
+SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if SERVER_DIR not in sys.path:
+    sys.path.insert(0, SERVER_DIR)
+
+import auth
+import auth_store
+import live_data
+import mail
+
+
+class TokenTests(unittest.TestCase):
+    def test_new_token_is_random_and_long(self):
+        one = auth.new_token()
+        two = auth.new_token()
+        self.assertNotEqual(one, two)
+        self.assertGreaterEqual(len(one), 40)
+
+    def test_hash_is_sha256_hex(self):
+        self.assertEqual(len(auth.hash_token("x")), 64)
+        self.assertEqual(auth.hash_token("x"), auth.hash_token("x"))
+        self.assertNotEqual(auth.hash_token("x"), auth.hash_token("y"))
+
+    def test_tokens_match(self):
+        self.assertTrue(auth.tokens_match("abc", "abc"))
+        self.assertFalse(auth.tokens_match("abc", "abd"))
+        self.assertFalse(auth.tokens_match("", "abc"))
+
+    def test_valid_email(self):
+        self.assertTrue(auth.valid_email("a@b.c"))
+        self.assertTrue(auth.valid_email(" Chair@Example.org "))
+        self.assertFalse(auth.valid_email(""))
+        self.assertFalse(auth.valid_email("a b@c.d"))
+        self.assertFalse(auth.valid_email("a@b"))
+        self.assertFalse(auth.valid_email("a@@b.c"))
+        self.assertFalse(auth.valid_email("@b.c"))
+
+
+class MemoryStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.store = auth_store.MemoryStore()
+
+    def test_users(self):
+        self.store.put_user("Chair@Example.org", "user")
+        user = self.store.get_user("chair@example.org")
+        self.assertEqual(user["level"], "user")
+        self.assertEqual([u["email"] for u in self.store.list_users()], ["chair@example.org"])
+        self.store.put_user("chair@example.org", "admin")
+        self.assertEqual(self.store.get_user("chair@example.org")["level"], "admin")
+        self.store.delete_user("chair@example.org")
+        self.assertIsNone(self.store.get_user("chair@example.org"))
+
+    def test_bad_level_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.store.put_user("a@b.c", "root")
+
+    def test_login_link_is_single_use(self):
+        self.store.put_user("a@b.c", "user")
+        token = self.store.create_login_link("a@b.c", now=1000)
+        self.assertEqual(self.store.consume_login_link(token, now=1001), "a@b.c")
+        self.assertIsNone(self.store.consume_login_link(token, now=1002))
+
+    def test_login_link_expires(self):
+        token = self.store.create_login_link("a@b.c", now=1000, ttl=60)
+        self.assertIsNone(self.store.consume_login_link(token, now=1061))
+
+    def test_login_link_rate_limit(self):
+        self.store.create_login_link("a@b.c", now=1000)
+        self.assertTrue(self.store.recent_login_link("a@b.c", now=1030))
+        self.assertFalse(self.store.recent_login_link("a@b.c", now=1061))
+
+    def test_session_round_trip(self):
+        session = self.store.create_session("a@b.c", "user", now=1000)
+        found = self.store.get_session(session["token"], now=1001)
+        self.assertEqual(found["email"], "a@b.c")
+        self.assertEqual(found["level"], "user")
+        self.assertEqual(found["csrf"], session["csrf"])
+
+    def test_session_expires(self):
+        session = self.store.create_session("a@b.c", "user", now=1000, ttl=60)
+        self.assertIsNone(self.store.get_session(session["token"], now=1061))
+
+    def test_session_delete_and_delete_all_for_user(self):
+        one = self.store.create_session("a@b.c", "user")
+        two = self.store.create_session("a@b.c", "user")
+        self.store.delete_session(one["token"])
+        self.assertIsNone(self.store.get_session(one["token"]))
+        self.store.delete_user_sessions("a@b.c")
+        self.assertIsNone(self.store.get_session(two["token"]))
+
+    def test_deleting_a_user_drops_sessions(self):
+        self.store.put_user("a@b.c", "user")
+        session = self.store.create_session("a@b.c", "user")
+        self.store.delete_user("a@b.c")
+        self.assertIsNone(self.store.get_session(session["token"]))
+
+
+class SqlTextTests(unittest.TestCase):
+    def test_hex_literal(self):
+        self.assertEqual(auth_store.sql_text("a@b.c"), "X'6140622e63'")
+
+    def test_quote_is_not_special(self):
+        # A quote in the value would end a string literal; it cannot here.
+        self.assertEqual(auth_store.sql_text("a' OR 1=1 --"), "X'6127204f5220313d31202d2d'")
+
+
+class MySQLStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.store = auth_store.MySQLStore({"mysql_db": "x"})
+
+    def test_get_user_uses_a_hex_literal(self):
+        rows = [["a@b.c", "admin", "2026-11-22 10:00:00"]]
+        with mock.patch.object(live_data, "run_mysql", return_value=rows) as run:
+            user = self.store.get_user("A@B.C")
+        self.assertEqual(user["level"], "admin")
+        self.assertIn("X'6140622e63'", run.call_args[0][0])
+
+    def test_get_user_missing(self):
+        with mock.patch.object(live_data, "run_mysql", return_value=[]):
+            self.assertIsNone(self.store.get_user("a@b.c"))
+
+    def test_put_user_rejects_bad_level(self):
+        with self.assertRaises(ValueError):
+            self.store.put_user("a@b.c", "root")
+
+    def test_put_user_sql(self):
+        with mock.patch.object(live_data, "run_mysql", return_value=[]) as run:
+            self.store.put_user("a@b.c", "admin")
+        sql = run.call_args[0][0]
+        self.assertIn("X'6140622e63'", sql)
+        self.assertIn("on duplicate key update", sql)
+        self.assertIn("'admin'", sql)
+
+    def test_consume_login_link(self):
+        token = "the-token"
+        with mock.patch.object(
+            live_data, "run_mysql", return_value=[["a@b.c"], ["1"]]
+        ) as run:
+            self.assertEqual(self.store.consume_login_link(token, now=1000), "a@b.c")
+        self.assertIn(auth.hash_token(token), run.call_args[0][0])
+
+    def test_consume_used_link(self):
+        with mock.patch.object(
+            live_data, "run_mysql", return_value=[["a@b.c"], ["0"]]
+        ):
+            self.assertIsNone(self.store.consume_login_link("t", now=1000))
+
+    def test_get_session(self):
+        rows = [["a@b.c", "admin", "csrf", "9999999999"]]
+        with mock.patch.object(live_data, "run_mysql", return_value=rows):
+            found = self.store.get_session("raw", now=1000)
+        self.assertEqual(found["email"], "a@b.c")
+        self.assertEqual(found["csrf"], "csrf")
+
+    def test_get_session_expired(self):
+        rows = [["a@b.c", "admin", "csrf", "1000"]]
+        with mock.patch.object(live_data, "run_mysql", return_value=rows):
+            self.assertIsNone(self.store.get_session("raw", now=2000))
+
+    def test_create_session_stores_only_the_hash(self):
+        with mock.patch.object(live_data, "run_mysql", return_value=[]) as run:
+            session = self.store.create_session("a@b.c", "user", now=1000)
+        sql = "\n".join(str(call[0][0]) for call in run.call_args_list)
+        self.assertIn(auth.hash_token(session["token"]), sql)
+        self.assertNotIn(session["token"], sql)
+        self.assertIn(session["csrf"], sql)
+
+    def test_store_error_is_plain(self):
+        with mock.patch.object(
+            live_data, "run_mysql", side_effect=live_data.DataError("no")
+        ):
+            with self.assertRaises(auth_store.StoreError):
+                self.store.list_users()
+
+
+class MailTests(unittest.TestCase):
+    def test_log_mode_sends_nothing(self):
+        with mock.patch.object(live_data, "log") as log:
+            mail.send_login_link(
+                {"mail_delivery": "log"}, "a@b.c", "https://apply.neffa.org/x"
+            )
+        log.assert_called_once()
+
+    def test_credentials_from_vars(self):
+        with mock.patch.object(
+            live_data, "run_mysql", return_value=[["user pass"]]
+        ) as run:
+            self.assertEqual(mail.smtp_credentials({}), ("user", "pass"))
+        self.assertIn("smtp_cred", run.call_args[0][0])
+
+    def test_missing_credentials(self):
+        with mock.patch.object(live_data, "run_mysql", return_value=[]):
+            with self.assertRaises(mail.MailError):
+                mail.smtp_credentials({})
+
+    def test_smtp_path(self):
+        cfg = {
+            "mail_delivery": "smtp",
+            "smtp_host": "smtp.example",
+            "smtp_port": 587,
+            "smtp_from": "program@neffa.org",
+        }
+        smtp = mock.MagicMock()
+        smtp.__enter__.return_value = smtp
+        with mock.patch.object(
+            mail, "smtp_credentials", return_value=("user", "pass")
+        ), mock.patch.object(mail.smtplib, "SMTP", return_value=smtp):
+            mail.send_login_link(cfg, "a@b.c", "https://apply.neffa.org/x")
+        smtp.starttls.assert_called_once()
+        smtp.login.assert_called_once_with("user", "pass")
+        message = smtp.send_message.call_args[0][0]
+        self.assertEqual(message["To"], "a@b.c")
+        self.assertIn("https://apply.neffa.org/x", message.get_content())
+
+    def test_smtp_failure_is_logged_with_the_server_reason(self):
+        cfg = {"mail_delivery": "smtp"}
+        smtp = mock.MagicMock()
+        smtp.__enter__.return_value = smtp
+        smtp.send_message.side_effect = mail.smtplib.SMTPDataError(
+            554, b"Access denied: ses:SendRawEmail"
+        )
+        with mock.patch.object(
+            mail, "smtp_credentials", return_value=("user", "pass")
+        ), mock.patch.object(
+            mail.smtplib, "SMTP", return_value=smtp
+        ), mock.patch.object(live_data, "log") as log:
+            with self.assertRaises(mail.MailError):
+                mail.send_login_link(cfg, "a@b.c", "https://apply.neffa.org/x")
+        logged = " ".join(str(call) for call in log.call_args_list)
+        self.assertIn("SMTPDataError", logged)
+        self.assertIn("554", logged)
+        self.assertIn("Access denied", logged)
+
+
+if __name__ == "__main__":
+    unittest.main()

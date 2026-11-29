@@ -37,6 +37,50 @@ below are still open.
       (`app.php:14-15`) for the performer DB used by performer/notify/requests
       pages. `pdb` uses `--login-path=pdb` for the same database.
 
+## Security: the PHP side (do at a convenient time, before next season)
+
+The Python program server now has server-side sessions and a CSRF token (see
+`server/auth.py`, `server/auth_store.py`, `server/auth_schema.sql`). The old PHP
+app still has no effective CSRF defense and no safe session cookie flags. This
+one is not tied to the summer; do it when there is a quiet hour.
+
+- [ ] Make `csrf_safe()` real. `psite.php:200` refuses any `insert`/`update`/
+      `delete` unless `csrf_safe()` was called, but `$csrf_safe` is never set and
+      `csrf_safe()` is not defined anywhere in `~/psite` or `~/apply`, so the
+      tripwire never fires.
+      - Set `$csrf_safe = 0` at request start (in `app.php`, after `pstart`).
+      - Generate a per-session token at login, keep it in `$_SESSION`, and define
+        `csrf_safe()` to compare the posted `csrf` field (or an `X-CSRF` header)
+        in constant time; set `$csrf_safe = 1` on success, `fatal()` otherwise.
+      - Print the hidden field in every form; add one helper so a new form
+        cannot forget it.
+- [ ] Stop state-changing GETs. `confirm.php`'s form has no `method` (it GETs
+      `send_email=1&app_id=…`), `admin.php` reads `$_REQUEST` for `set_year`,
+      `refresh_idx` and the filters, and `notify.php` posts a GET form to
+      `rejection.php`. Make every write a POST and refuse a GET in the handler.
+- [ ] Fix the session cookie flags. The live cookie is
+      `Set-Cookie: PHPSESSID=…; path=/` — no `HttpOnly`, no `SameSite`, no
+      `Secure`; `session.cookie_httponly` and `session.cookie_samesite` are empty
+      in php.ini. Set `session_set_cookie_params(['httponly' => true,
+      'secure' => true, 'samesite' => 'Lax'])` before `session_start()`.
+- [ ] Regenerate the session id at login (`session_regenerate_id(true)`) and
+      destroy the server-side session row at logout.
+- [ ] Add an `Origin`/`Referer` check for writes as a second gate.
+- [ ] Test it: a POST without the token is refused, a GET cannot change data,
+      and the cookie carries the three flags.
+
+## Login transition (program server)
+
+- [ ] When every chair has an email account in `p_users`, set
+      `password_login: false` in the program `config.json` so the shared
+      password no longer signs in.  The `anonymous` row can stay or be removed.
+- [ ] The shared password signs in as `anonymous` at level `user`, so it cannot
+      reach `/program.py/admin/users`; confirm that is enough for the pilot,
+      then retire it.
+- [ ] After adding any file under `server/` (or anywhere in this repo), run
+      `python3 -m pytest tests/test_file_permissions.py`; the DSH tools create
+      mode 600, which Apache (`www-data`) cannot read.
+
 ## Environment / deployment
 
 - [ ] PHP 8.5 on Ubuntu 26.04: `new DateTimeZone("US/Eastern")` (`app.php:18`)

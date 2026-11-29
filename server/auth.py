@@ -247,3 +247,115 @@ def login_page(
         script=e(script),
         next_path=e(next_path),
     )
+
+
+# --------------------------------------------------------------------------
+# D2: accounts by email, random tokens, server-side sessions and CSRF.
+# --------------------------------------------------------------------------
+
+def new_token() -> str:
+    """A random value for a session, a CSRF token or a sign-in link."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_token(raw: str) -> str:
+    """The SHA-256 hex of a token, which is all the database ever stores."""
+    return hashlib.sha256((raw or "").encode("utf-8")).hexdigest()
+
+
+def tokens_match(one: str, other: str) -> bool:
+    """Constant-time comparison for a CSRF token or a session id."""
+    return hmac.compare_digest(
+        (one or "").encode("utf-8"), (other or "").encode("utf-8")
+    )
+
+
+def valid_email(value: str) -> bool:
+    """A deliberately loose check: one @, a dot in the domain, no spaces."""
+    text = (value or "").strip()
+    if not text or len(text) > 254 or " " in text:
+        return False
+    if text.count("@") != 1:
+        return False
+    local, domain = text.split("@", 1)
+    return bool(local) and "." in domain and not domain.startswith(".")
+
+
+EMAIL_LOGIN_TEMPLATE = Template("""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NEFFA Program System</title>
+<style>
+:root { color-scheme: light; }
+body { margin: 0; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+       background: #f4f1ea; color: #1d1d1b; }
+main { max-width: 30rem; margin: 12vh auto; padding: 2rem; background: #fff;
+       border: 1px solid #d8d2c4; border-radius: 8px; box-shadow: 0 2px 12px #0001; }
+h1 { font-size: 1.35rem; margin: 0 0 .25rem; }
+h2 { font-size: 1.1rem; margin: 1.4rem 0 .4rem; }
+hr { border: 0; border-top: 1px solid #e2dccd; margin: 1.4rem 0; }
+p { margin: .5rem 0 1rem; }
+.hint { color: #5a564d; font-size: .92rem; }
+label { display: block; font-weight: 600; margin: 1rem 0 .35rem; }
+input[type=email], input[type=password] { width: 100%; box-sizing: border-box;
+       padding: .65rem; font-size: 1rem; border: 1px solid #b9b2a2; border-radius: 6px; }
+button { margin-top: 1rem; padding: .65rem 1.1rem; font-size: 1rem; font-weight: 600;
+       color: #fff; background: #33546b; border: 0; border-radius: 6px; cursor: pointer; }
+button:hover { background: #264355; }
+.error { color: #8a1f11; background: #fbe9e6; border: 1px solid #e2b4ad;
+       padding: .5rem .7rem; border-radius: 6px; }
+.notice { color: #1d3d24; background: #e9f4ea; border: 1px solid #bcd9c1;
+       padding: .5rem .7rem; border-radius: 6px; }
+footer { margin-top: 1.25rem; color: #6b665c; font-size: .85rem; }
+</style></head>
+<body><main>
+<h1>NEFFA Program System</h1>
+<p>Enter your email address and we will send you a sign-in link.</p>
+$notice_html
+$error_html
+<form method="post" action="$script/login">
+  <input type="hidden" name="next" value="$next_path">
+  <label for="email">Email address</label>
+  <input id="email" name="email" type="email" autocomplete="email" required autofocus>
+  <button type="submit">Login</button>
+</form>
+$password_link_html
+<footer>NEFFA Program System. A sign-in link lasts 15 minutes.</footer>
+</main></body></html>""")
+
+
+def email_login_page(
+    *,
+    script: str,
+    next_path: str,
+    error: str = "",
+    notice: str = "",
+    password_link: bool = False,
+    shared_email: str = "",
+) -> str:
+    """The email form (D2), and the shared password form when it is enabled."""
+    e = html.escape
+    error_html = '<p class="error" role="alert">%s</p>' % e(error) if error else ""
+    notice_html = '<p class="notice" role="status">%s</p>' % e(notice) if notice else ""
+    password_link_html = ""
+    if password_link:
+        who = e(shared_email) if shared_email else "the shared account"
+        password_link_html = (
+            "<hr>"
+            "<h2>Committee password</h2>"
+            '<p class="hint">Signs in as %s (non-admin).</p>' % who
+            + '<form method="post" action="%s/login">' % e(script)
+            + '<input type="hidden" name="next" value="%s">' % e(next_path)
+            + '<label for="shared-password">Password</label>'
+            + '<input id="shared-password" name="password" type="password"'
+            + ' autocomplete="current-password" required>'
+            + '<button type="submit">Sign in</button>'
+            + "</form>"
+        )
+    return EMAIL_LOGIN_TEMPLATE.substitute(
+        error_html=error_html,
+        notice_html=notice_html,
+        password_link_html=password_link_html,
+        script=e(script),
+        next_path=e(next_path),
+    )

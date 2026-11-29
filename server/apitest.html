@@ -110,6 +110,7 @@
 (function () {
   "use strict";
   const BASE = "__BASE__";
+  let CSRF = __CSRF__;
   const API = BASE + "/api/v1";
   const DATA = BASE + "/data";
   const tokenInput = document.getElementById("token");
@@ -274,7 +275,10 @@
 
   function tokenHeaders() {
     const token = tokenInput.value.trim();
-    return token ? { "X-Neffa-Token": token } : {};
+    const headers = {};
+    if (token) headers["X-Neffa-Token"] = token;
+    if (CSRF) headers["X-Neffa-CSRF"] = CSRF;
+    return headers;
   }
 
   async function updateWho() {
@@ -282,7 +286,7 @@
       const res = await fetch(API + "/me", { credentials: "same-origin", headers: tokenHeaders() });
       if (!res.ok) { who.textContent = "not signed in"; return; }
       const data = await res.json();
-      who.textContent = (data.name || "?") + " (" + (data.role || "?") + ")";
+      who.textContent = (data.email || "?") + " (" + (data.level || "?") + ")";
     } catch (err) {
       who.textContent = "not signed in";
     }
@@ -351,7 +355,8 @@
           const data = JSON.parse(text);
           if (data.token) {
             tokenInput.value = data.token;
-            if (data.user) who.textContent = data.user.name + " (" + data.user.role + ")";
+            if (data.csrf) CSRF = data.csrf;
+            if (data.user) who.textContent = (data.user.email || "?") + " (" + (data.user.level || "?") + ")";
           }
         } catch (err) {
           // A non-JSON login response is shown above; nothing else to fill.

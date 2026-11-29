@@ -26,9 +26,10 @@ The JSON contract for Lynn's AI is in [`API.md`](API.md).
 | URL | What |
 | --- | --- |
 | `/program.py/` | the built prototype page, with no embedded data |
-| `/program.py/login` | the committee password form |
-| `/program.py/api/v1/login` | password → token for the development frontend |
-| `/program.py/api/v1/me` | superuser name/role and selected workspace |
+| `/program.py/login` | the email sign-in form; `?token=` completes a link |
+| `/program.py/api/v1/login` | password → session (development fallback only) |
+| `/program.py/api/v1/me` | email, level, CSRF token and selected workspace |
+| `/program.py/admin/users` | add, change and remove users (admin only) |
 | `/program.py/settings` | festival year and test/production choice |
 | `/program.py/api/v1/settings` | JSON version of the same |
 | `/program.py/apitest` | developer API console (login required) |
@@ -44,6 +45,53 @@ The JSON contract for Lynn's AI is in [`API.md`](API.md).
 The page finds `data/` beside itself, so the relative URL works without a
 `<base>` tag.  `Data as of` in the page title comes from the `Last-Modified`
 header of the newest data file.
+
+## Auth (D2)
+
+Accounts live in the apply database, not in `config.json`.  The schema is in
+[`auth_schema.sql`](auth_schema.sql); run it once:
+
+```
+mysql apply-pace < server/auth_schema.sql
+```
+
+It creates `p_users`, `p_login_tokens` and `p_sessions`, and seeds two admins
+(`program@neffa.org` and `pace.willisson@gmail.com`) and the shared non-admin
+account `anonymous`.
+
+Sign-in is by email: `/program.py/login` shows an email box, the link goes out
+through the same SMTP credentials as the PHP mailer (`vars.smtp_cred`), and the
+link starts a 30-day server-side session.  The cookie holds a random session id;
+the level, CSRF token and expiry live in `p_sessions`.  Every write repeats the
+session's CSRF token in `X-Neffa-CSRF` (or a `csrf` form field), and an unsafe
+request from another origin is refused.
+
+Config keys (all optional; defaults shown):
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `password_login` | `true` | the interim shared committee password (signs in as `anonymous`, non-admin) |
+| `session_days` | `30` | how long a browser stays signed in |
+| `mail_delivery` | `"smtp"` | `"log"` writes the link to the server log instead |
+| `smtp_host` | `email-smtp.us-east-1.amazonaws.com` | the PHP mailer's host |
+| `smtp_port` | `587` | |
+| `smtp_from` | `program@neffa.org` | |
+| `login_url_base` | `https://apply.neffa.org/program.py` | the base of the emailed link |
+
+On the development host, `mail_delivery: "log"` and
+`login_url_base: "http://ai:18411/program.py"` let you sign in without sending
+mail: the link is in Apache's error log.
+
+The shared committee password is back for the transition.  It is on by default
+(`password_login`), the login page shows it under the email form, and it signs
+in as the `anonymous` account with level `user`; admin functions need an email
+account.  The form is also at `/login?password=1`, and the JSON API at
+`POST /api/v1/login`, using the two password hashes in `config.json`.  Set
+`password_login` to false once every chair has an email account.
+
+The served page carries a small account menu in the top-right corner (a
+head-and-shoulders icon).  Its Logout ends only this program session; the PHP
+application's own session cookie is separate and is not touched.
 
 ## Where the data comes from
 
@@ -79,7 +127,7 @@ Everything mutable is outside the web root:
 
 ```
 ~/program/
-  config.json      two password hashes and a cookie secret, mode 0600
+  config.json      config, two fallback password hashes, a cookie secret (0600)
   cache/           generated data, mode 0700, safe to delete
   schedule/        Webgrid-2026.tsv, Webgrid-2027.tsv, Webgrid-2027-test.tsv
   web/
@@ -103,12 +151,17 @@ mkdir -p ~/program/{cache,schedule,web}
 #   src/config.json          -> ~/program/web/config.json
 
 python3 ~/apply.neffa.org/server/tools/set_password.py
+
+# The account tables, and the two seeded admins (see Auth (D2)):
+mysql apply-pace < ~/apply.neffa.org/server/auth_schema.sql
 ```
 
 Then open `https://apply.neffa.org/program.py/`.
 
-There are **two independent password slots**, so one person can change theirs
-without locking the other out.  Set slot 1 first, then slot 2 if needed:
+The password is only the development fallback now; the normal sign-in is the
+email link.  There are **two independent password slots**, so one person can
+change theirs without locking the other out.  Set slot 1 first, then slot 2 if
+needed:
 
 ```bash
 python3 ~/apply.neffa.org/server/tools/set_password.py --slot 1
@@ -264,7 +317,13 @@ No database, no network:
 ```bash
 cd ~/apply.neffa.org
 python3 -m unittest discover -s server/tests -v
+python3 -m pytest tests/test_file_permissions.py -q
 ```
+
+The pytest catches a file that is not readable by everyone, or executable by
+the owner but not by the group and the world.  The DSH file tools create mode
+600, and Apache runs the server as `www-data`, so a 600 module is an instant
+500; the test fails before that happens.
 
 ## Security notes
 
@@ -272,7 +331,14 @@ python3 -m unittest discover -s server/tests -v
 - `config.json` is mode 0600 and holds the password hash and cookie secret.
   Nothing secret is in git.
 - The session cookie is HttpOnly, Secure, SameSite=Lax, scoped to
-  `/program.py`.
+  `/program.py`, and holds a random session id; the database stores its SHA-256.
+- Every unsafe request needs the session's CSRF token (`X-Neffa-CSRF` or a
+  `csrf` form field), and a real foreign `Origin` is refused.  The two sign-in
+  entry points are exempt from the token but not the origin check.  Responses
+  use `Referrer-Policy: same-origin`, not `no-referrer`: Chromium sends
+  `Origin: null` on a same-origin form POST from a no-referrer page.  A null
+  origin is treated as unattributed and allowed; the CSRF token (or, on the
+  login form, the password or emailed link) is the credential.
 - `/program.py/apitest` is a developer console behind the same login.  Set
   `"apitest": false` in `config.json` to hide it; a separate developer role can
   gate it later.
@@ -281,21 +347,25 @@ python3 -m unittest discover -s server/tests -v
   reduced to the word `rejected`; the loader only needs to know the flag.
 - The cache holds names and notes.  Keep `~/program/` out of the web root and
   out of any repository.
-- The public page is behind one shared committee password.  Per-user accounts
-  and roles are later work.
+- Accounts are per email in `p_users`, with levels `admin` and `user`.  The
+  shared committee password is the interim way in (`password_login`, default
+  on); it signs in as `anonymous` at level `user`, so it cannot reach the admin
+  page.  Turn it off when the accounts are in use.  Per-track permissions are
+  later work.
 
 ## Current limitations
 
 - Read-only: the page still saves the grid in the browser's localStorage.
   There is no server workspace, event store, shared version, override or
   workflow state yet.
-- Two password slots and one superuser role are in place; per-user accounts,
-  the user icon and track permissions are later.
+- Two password slots and one superuser role are still in `config.json` for the
+  development fallback; the normal sign-in is a per-email account.  Track
+  permissions and the user icon are later.
 - Test applications are not implemented.
 - The 2027 grid file is a manual export; 2026 history is bundled.
 - The page does not poll `/version` yet; reload to see new applications.
-- There is a settings page for the workspace choice, but no account admin
-  screen; passwords are set with the command-line tool.
+- The account admin page is at `/program.py/admin/users`; the command-line
+  password tool remains for the development fallback.
 
 ## Next steps
 

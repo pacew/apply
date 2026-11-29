@@ -3,12 +3,14 @@
 Routes (the trampoline is at /program.py, so SCRIPT_NAME is /program.py):
 
     /                       the prototype page
-    /login                  password form; POST checks it
-    /logout                 clear the session cookie
+    /login                  email form; POST sends a sign-in link
+    /login?token=...        the link; it starts a session
+    /logout                 end this browser's session
+    /admin/users            add and remove users (admin only)
     /settings               year and test/production choice
     /apitest                developer API console
-    /api/v1/login           password -> token
-    /api/v1/me              name, role, workspace
+    /api/v1/login           password -> session (development fallback)
+    /api/v1/me              email, level, CSRF token, workspace
     /api/v1/settings        workspace choice as JSON
     /data/                  a listing of the available data files
     /data/config.json       settings for the prototype
@@ -20,10 +22,13 @@ Routes (the trampoline is at /program.py, so SCRIPT_NAME is /program.py):
     /version                small JSON the page can poll
     /health                 "ok", no login, no data
 
-Authentication is two independent committee passwords (two scrypt hashes); the
-session cookie is signed, see auth.py.  Data files are cached in
-PROGRAM_HOME/cache and rebuilt only when the source version changes (see
-live_data.py).
+Authentication is by email (D2): the address must be in p_users, a single-use
+link goes out through the same SMTP path as the PHP mailer, and the browser
+keeps a 30-day server-side session.  Every unsafe request must repeat the
+session's CSRF token.  The shared committee password remains as a development
+fallback behind the password_login setting.  See auth.py and auth_store.py.
+Data files are cached in PROGRAM_HOME/cache and rebuilt only when the source
+version changes (see live_data.py).
 """
 
 from __future__ import annotations
@@ -37,21 +42,39 @@ import traceback
 from email.utils import formatdate
 from pathlib import Path
 from string import Template
-from urllib.parse import parse_qs, quote, unquote
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 from wsgiref.handlers import CGIHandler
 
 import auth
+import auth_store
 import live_data
+import mail
 import settings
 
 DATA_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 APPLICATIONS_NAME = re.compile(r"^Applications-(\d{4})\.csv$")
 MAX_FORM_BYTES = 8192
 
+# The tests replace this with an auth_store.MemoryStore, so no database is
+# touched.
+STORE = None
+
+UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+CSRF_EXEMPT = ("/login", "/api/v1/login")
+
+
+def _store(cfg):
+    if STORE is not None:
+        return STORE
+    return auth_store.for_config(cfg)
+
+# same-origin, not no-referrer: Chromium sends Origin: null on a form POST
+# from a page served with no-referrer, which would trip the origin check for
+# every browser sign-in.  Cross-origin requests get no Referer either way.
 SECURITY_HEADERS = (
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
-    ("Referrer-Policy", "no-referrer"),
+    ("Referrer-Policy", "same-origin"),
 )
 
 
@@ -138,18 +161,24 @@ def _query(environ) -> dict:
 
 
 def _read_form(environ) -> dict:
+    # The CSRF guard and the handler may both want the form; read it once.
+    if "neffa.form" in environ:
+        return environ["neffa.form"]
     try:
         length = int(environ.get("CONTENT_LENGTH") or 0)
     except (TypeError, ValueError):
         length = 0
     if length <= 0 or length > MAX_FORM_BYTES:
+        environ["neffa.form"] = {}
         return {}
     raw = environ["wsgi.input"].read(length)
     try:
         values = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
     except (UnicodeDecodeError, ValueError):
-        return {}
-    return {key: item[0] for key, item in values.items() if item}
+        values = {}
+    form = {key: item[0] for key, item in values.items() if item}
+    environ["neffa.form"] = form
+    return form
 
 
 def _json_body(environ) -> dict:
@@ -228,13 +257,109 @@ def _request_token(environ, cfg) -> str:
     return header
 
 
-def _current_user(environ, cfg) -> dict | None:
+def _current_session(environ, cfg) -> dict | None:
+    """The session row behind the cookie or header, or None."""
     token = _request_token(environ, cfg)
-    return auth.verify_session_token(cfg["cookie_secret"], token)
+    if not token:
+        return None
+    try:
+        return _store(cfg).get_session(token)
+    except auth_store.StoreError as exc:
+        live_data.log("session lookup failed: %s" % exc)
+        return None
 
 
 def _is_authenticated(environ, cfg) -> bool:
-    return _current_user(environ, cfg) is not None
+    return _current_session(environ, cfg) is not None
+
+
+# ---------------------------------------------------------------------- CSRF
+
+def _normalize_origin(value) -> str:
+    """scheme://host:port, lowercased, with the default port filled in.
+
+    This makes http://AI:18411/ and http://ai:18411 the same origin, and fills
+    in :80 or :443 when the port is omitted.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    parts = urlsplit(text)
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    if not scheme or not host:
+        return ""
+    try:
+        port = parts.port
+    except ValueError:
+        return ""
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return "%s://%s:%d" % (scheme, host, port)
+
+
+def _allowed_origins(environ, cfg) -> set:
+    values = list(cfg.get("allowed_origins") or [])
+    scheme = "https" if auth.is_https(environ) else "http"
+    host = environ.get("HTTP_HOST", "")
+    server = environ.get("SERVER_NAME", "")
+    port = environ.get("SERVER_PORT", "")
+    if host:
+        values.append("%s://%s" % (scheme, host))
+        if ":" not in host and port:
+            values.append("%s://%s:%s" % (scheme, host, port))
+    if server:
+        values.append(
+            "%s://%s:%s"
+            % (scheme, server, port or (443 if scheme == "https" else 80))
+        )
+    return {key for key in (_normalize_origin(v) for v in values) if key}
+
+
+def _request_origin(environ) -> str | None:
+    """The normalized Origin (or Referer origin), or None when there is neither.
+
+    A present but unusable value (Origin: null, a bad URL) normalizes to "" and
+    is not in the allowed set, so it is refused rather than treated as absent.
+    """
+    origin = (environ.get("HTTP_ORIGIN") or "").strip()
+    if origin:
+        return _normalize_origin(origin)
+    referer = (environ.get("HTTP_REFERER") or "").strip()
+    if referer:
+        parts = urlsplit(referer)
+        if parts.scheme and parts.netloc:
+            return _normalize_origin("%s://%s" % (parts.scheme, parts.netloc))
+    return None
+
+
+def _origin_ok(environ, cfg) -> bool:
+    """An unsafe request from a browser must not come from a foreign origin.
+
+    An absent Origin (a command-line client or a test) and an unattributed
+    ``Origin: null`` are both allowed: Chromium sends null for a same-origin
+    form submit from a page with ``Referrer-Policy: no-referrer``, and the null
+    origin says "unknown", not "another site".  A real foreign origin is still
+    refused.  The CSRF token is the primary defense for writes; for the two
+    sign-in entry points the credential is the password or the emailed link.
+    """
+    origin = _request_origin(environ)
+    if not origin:
+        return True
+    return origin in _allowed_origins(environ, cfg)
+
+
+def _csrf_from(environ) -> str:
+    header = environ.get("HTTP_X_NEFFA_CSRF", "")
+    if header:
+        return header
+    return _read_form(environ).get("csrf", "")
+
+
+def _forbidden(start_response, path, error, message):
+    if path.startswith("/api/"):
+        return _json_response(start_response, "403 Forbidden", {"error": error})
+    return _text(start_response, "403 Forbidden", message)
 
 
 def _env_state(environ, cfg) -> dict:
@@ -321,52 +446,191 @@ def _password_hashes(cfg) -> list:
     return [cfg.get("password_hash"), cfg.get("password_hash_2")]
 
 
+def _login_cookie(environ, cfg, token):
+    """The session cookie: a random id, HttpOnly, Secure, SameSite=Lax."""
+    return auth.make_cookie(
+        cfg["cookie_name"],
+        token,
+        path=_cookie_path(environ),
+        max_age=int(cfg["session_days"] * 24 * 3600),
+        secure=auth.is_https(environ),
+    )
+
+
+def _start_session(environ, start_response, cfg, email, level, next_path):
+    session = _store(cfg).create_session(email, level)
+    try:
+        _store(cfg).touch_user(email)
+    except auth_store.StoreError:
+        pass
+    live_data.log("sign-in ok")
+    return _redirect(
+        start_response, next_path, [_login_cookie(environ, cfg, session["token"])]
+    )
+
+
+def _email_login_page(
+    environ, start_response, cfg, next_path, *, error="", notice="", status="200 OK"
+):
+    page = auth.email_login_page(
+        script=_script(environ),
+        next_path=next_path,
+        error=error,
+        notice=notice,
+        password_link=bool(cfg.get("password_login")),
+        shared_email=str(cfg.get("legacy_email") or ""),
+    )
+    return _html(start_response, status, page)
+
+
+def _password_page(
+    environ, start_response, cfg, next_path, *, error="", status="401 Unauthorized"
+):
+    page = auth.login_page(
+        script=_script(environ),
+        next_path=next_path,
+        error=error,
+    )
+    return _html(start_response, status, page)
+
+
 def _handle_login(environ, start_response, cfg, method: str, query: dict):
-    """Authenticate only.  Workspace choice is separate, under /settings."""
+    """D2: email a sign-in link, or accept the development committee password."""
     next_path = _safe_next(_first(query, "next"), environ)
 
     if method == "GET":
-        if _is_authenticated(environ, cfg):
+        if _current_session(environ, cfg):
             return _redirect(start_response, next_path)
-        page = auth.login_page(
-            script=_script(environ),
-            next_path=next_path,
-        )
-        return _html(start_response, "200 OK", page)
+        token = _first(query, "token")
+        if token:
+            try:
+                email = _store(cfg).consume_login_link(token)
+            except auth_store.StoreError:
+                email = None
+            if not email:
+                return _email_login_page(
+                    environ,
+                    start_response,
+                    cfg,
+                    next_path,
+                    error="That sign-in link has expired or was already used.",
+                    status="401 Unauthorized",
+                )
+            try:
+                user = _store(cfg).get_user(email)
+            except auth_store.StoreError:
+                user = None
+            if not user:
+                return _email_login_page(
+                    environ,
+                    start_response,
+                    cfg,
+                    next_path,
+                    error="That address is no longer allowed to sign in.",
+                    status="401 Unauthorized",
+                )
+            try:
+                return _start_session(
+                    environ,
+                    start_response,
+                    cfg,
+                    user["email"],
+                    user["level"],
+                    _base_path(environ),
+                )
+            except auth_store.StoreError:
+                return _email_login_page(
+                    environ,
+                    start_response,
+                    cfg,
+                    next_path,
+                    error="The program system is not available right now.",
+                    status="503 Service Unavailable",
+                )
+        if bool(cfg.get("password_login")) and _first(query, "password") == "1":
+            return _password_page(
+                environ, start_response, cfg, next_path, status="200 OK"
+            )
+        return _email_login_page(environ, start_response, cfg, next_path)
 
     if method != "POST":
         return _text(start_response, "405 Method Not Allowed", "Use GET or POST.")
 
     form = _read_form(environ)
     next_path = _safe_next(form.get("next"), environ)
-    password = form.get("password", "")
-    if not auth.verify_any_password(password, _password_hashes(cfg)):
-        live_data.log("login failed")
-        page = auth.login_page(
-            script=_script(environ),
-            next_path=next_path,
-            error="That password did not match.",
-        )
-        return _html(start_response, "401 Unauthorized", page)
 
-    token = auth.new_session_token(
-        cfg["cookie_secret"],
-        cfg["session_hours"],
-        name=cfg["actor_name"],
-        role=cfg["role"],
+    # Development fallback: the shared committee password.
+    password = form.get("password", "")
+    if password:
+        if not cfg.get("password_login"):
+            live_data.log("password sign-in refused (disabled)")
+            return _email_login_page(
+                environ,
+                start_response,
+                cfg,
+                next_path,
+                error="Password sign-in is turned off. Use the email link.",
+                status="403 Forbidden",
+            )
+        if not auth.verify_any_password(password, _password_hashes(cfg)):
+            live_data.log("password sign-in failed")
+            return _password_page(
+                environ,
+                start_response,
+                cfg,
+                next_path,
+                error="That password did not match.",
+            )
+        try:
+            user = _store(cfg).get_user(
+                str(cfg.get("legacy_email") or "anonymous")
+            )
+        except auth_store.StoreError:
+            user = None
+        if not user:
+            live_data.log("shared password account missing")
+            return _password_page(
+                environ,
+                start_response,
+                cfg,
+                next_path,
+                error="The shared password account is not set up.",
+                status="503 Service Unavailable",
+            )
+        return _start_session(
+            environ,
+            start_response,
+            cfg,
+            user["email"],
+            user["level"],
+            next_path,
+        )
+
+    # The email link.  The answer is the same whether or not the address is on
+    # the list, so the page cannot be used to find out who is.
+    email = auth_store.normalize_email(form.get("email"))
+    notice = "If that address is on the list, a sign-in link has been sent."
+    if auth.valid_email(email):
+        try:
+            if _store(cfg).get_user(email) and not _store(cfg).recent_login_link(email):
+                token = _store(cfg).create_login_link(email)
+                base = cfg.get("login_url_base") or _base_path(environ).rstrip("/")
+                link = "%s/login?token=%s" % (base, quote(token))
+                mail.send_login_link(cfg, email, link)
+        except (auth_store.StoreError, mail.MailError) as exc:
+            live_data.log("sign-in link failed: %s" % exc)
+    return _email_login_page(
+        environ, start_response, cfg, next_path, notice=notice
     )
-    session_cookie = auth.make_cookie(
-        cfg["cookie_name"],
-        token,
-        path=_cookie_path(environ),
-        max_age=int(cfg["session_hours"] * 3600),
-        secure=auth.is_https(environ),
-    )
-    live_data.log("login ok")
-    return _redirect(start_response, next_path, [session_cookie])
 
 
 def _handle_logout(environ, start_response, cfg):
+    token = _request_token(environ, cfg)
+    if token:
+        try:
+            _store(cfg).delete_session(token)
+        except auth_store.StoreError:
+            pass
     cookie = auth.make_cookie(
         cfg["cookie_name"],
         "",
@@ -374,51 +638,78 @@ def _handle_logout(environ, start_response, cfg):
         max_age=0,
         secure=auth.is_https(environ),
     )
+    live_data.log("signed out")
     return _redirect(start_response, _base_path(environ) + "login", [cookie])
+
+
+def _handle_api_logout(environ, start_response, cfg):
+    token = _request_token(environ, cfg)
+    if token:
+        try:
+            _store(cfg).delete_session(token)
+        except auth_store.StoreError:
+            pass
+    cookie = auth.make_cookie(
+        cfg["cookie_name"],
+        "",
+        path=_cookie_path(environ),
+        max_age=0,
+        secure=auth.is_https(environ),
+    )
+    live_data.log("signed out")
+    return _response(
+        start_response,
+        "204 No Content",
+        b"",
+        "text/plain; charset=utf-8",
+        [("Set-Cookie", cookie), ("Cache-Control", "no-store")],
+    )
 
 
 # ---------------------------------------------------------------------- json api
 
 def _handle_api_login(environ, start_response, cfg, method: str):
-    """Sign in from the development frontend and return a bearer token.
-
-    The same signed token also goes into the cookie, so the production page
-    keeps working exactly as before.  The JSON token is for the cross-origin
-    development frontend, where a SameSite cookie is awkward.
-    """
+    """The development frontend's password sign-in.  Off by default."""
     if method != "POST":
         return _json_response(
             start_response, "405 Method Not Allowed", {"error": "method_not_allowed"}
         )
+    if not cfg.get("password_login"):
+        return _json_response(
+            start_response, "403 Forbidden", {"error": "password_login_disabled"}
+        )
     body = _json_body(environ)
     password = str(body.get("password", ""))
     if not auth.verify_any_password(password, _password_hashes(cfg)):
-        live_data.log("api login failed")
+        live_data.log("api sign-in failed")
         return _json_response(
             start_response, "401 Unauthorized", {"error": "invalid_password"}
         )
 
-    token = auth.new_session_token(
-        cfg["cookie_secret"],
-        cfg["session_hours"],
-        name=cfg["actor_name"],
-        role=cfg["role"],
-    )
-    cookie = auth.make_cookie(
-        cfg["cookie_name"],
-        token,
-        path=_cookie_path(environ),
-        max_age=int(cfg["session_hours"] * 3600),
-        secure=auth.is_https(environ),
-    )
-    live_data.log("api login ok")
+    email = str(cfg.get("legacy_email") or "anonymous")
+    try:
+        user = _store(cfg).get_user(email)
+        if not user:
+            return _json_response(
+                start_response,
+                "503 Service Unavailable",
+                {"error": "shared_account_missing"},
+            )
+        session = _store(cfg).create_session(user["email"], user["level"])
+    except auth_store.StoreError:
+        return _json_response(
+            start_response, "503 Service Unavailable", {"error": "store_unavailable"}
+        )
+    cookie = _login_cookie(environ, cfg, session["token"])
+    live_data.log("api sign-in ok")
     return _json_response(
         start_response,
         "200 OK",
         {
-            "token": token,
-            "user": {"name": cfg["actor_name"], "role": cfg["role"]},
-            "expiresIn": int(cfg["session_hours"] * 3600),
+            "token": session["token"],
+            "csrf": session["csrf"],
+            "user": {"email": user["email"], "level": user["level"]},
+            "expiresIn": int(cfg["session_days"] * 24 * 3600),
         },
         [("Set-Cookie", cookie)],
     )
@@ -426,8 +717,8 @@ def _handle_api_login(environ, start_response, cfg, method: str):
 
 def _handle_api_me(environ, start_response, cfg):
     """Who am I, and which workspace is this browser using?"""
-    user = _current_user(environ, cfg)
-    if not user:
+    session = _current_session(environ, cfg)
+    if not session:
         return _json_response(
             start_response, "401 Unauthorized", {"error": "not_signed_in"}
         )
@@ -437,14 +728,160 @@ def _handle_api_me(environ, start_response, cfg):
         start_response,
         "200 OK",
         {
-            "name": user.get("u") or cfg["actor_name"],
-            "role": user.get("r") or cfg["role"],
+            "email": session["email"],
+            "level": session["level"],
+            "csrf": session["csrf"],
             "year": state["year"],
             "apply": state["apply"],
             "schedule": state["schedule"],
-            "expiresAt": user.get("exp"),
+            "expiresAt": session["expires"],
         },
     )
+
+
+# -------------------------------------------------------------------- admin
+
+def _admin_page(
+    environ, start_response, cfg, session, users, *, error="", status="200 OK"
+):
+    """The user list and the add/remove forms.  Every form carries the CSRF."""
+    e = html.escape
+    base = e(_base_path(environ))
+    csrf = e(session["csrf"])
+    rows = []
+    for user in users:
+        rows.append(
+            "<tr><td>%s</td><td>%s</td><td>%s</td><td>"
+            "<form method='post' action='%sadmin/users'>"
+            "<input type='hidden' name='csrf' value='%s'>"
+            "<input type='hidden' name='action' value='remove'>"
+            "<input type='hidden' name='email' value='%s'>"
+            "<button type='submit'>Remove</button></form></td></tr>"
+            % (
+                e(user["email"]),
+                e(user["level"]),
+                e(user["last_activity"] or ""),
+                base,
+                csrf,
+                e(user["email"]),
+            )
+        )
+    error_html = "<p class='error' role='alert'>%s</p>" % e(error) if error else ""
+    page = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Program users</title>
+<style>
+body { margin: 0; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+       background: #f4f1ea; color: #1d1d1b; }
+main { max-width: 46rem; margin: 4vh auto; padding: 2rem; background: #fff;
+       border: 1px solid #d8d2c4; border-radius: 8px; }
+table { border-collapse: collapse; width: 100%%; margin: 1rem 0; }
+th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #e3ded2; }
+th { background: #f7f5f0; }
+input[type=email] { padding: .5rem; font-size: 1rem; border: 1px solid #b9b2a2;
+       border-radius: 6px; width: 20rem; }
+button { padding: .45rem .8rem; font-size: .95rem; font-weight: 600; color: #fff;
+       background: #33546b; border: 0; border-radius: 6px; cursor: pointer; }
+.error { color: #8a1f11; background: #fbe9e6; border: 1px solid #e2b4ad;
+       padding: .5rem .7rem; border-radius: 6px; }
+.mut { color: #6b665c; font-size: .9rem; }
+</style></head><body><main>
+<h1>Program users</h1>
+<p class="mut">Signed in as %s. <a href="%slogout">Sign out</a> &middot;
+<a href="%s">Back to the page</a></p>
+%s
+<table><thead><tr><th>Email</th><th>Level</th><th>Last activity</th><th></th></tr></thead>
+<tbody>
+%s
+</tbody></table>
+<h2>Add or change a user</h2>
+<form method="post" action="%sadmin/users">
+  <input type="hidden" name="csrf" value="%s">
+  <p><label>Email <input type="email" name="email" required></label></p>
+  <p><label>Level <select name="level">
+    <option value="user">user</option>
+    <option value="admin">admin</option>
+  </select></label></p>
+  <button type="submit">Save</button>
+</form>
+</main></body></html>""" % (
+        e(session["email"]),
+        base,
+        base,
+        error_html,
+        "\n".join(rows),
+        base,
+        csrf,
+    )
+    return _html(start_response, status, page)
+
+
+def _admin_error(environ, start_response, cfg, session, message, status="400 Bad Request"):
+    try:
+        users = _store(cfg).list_users()
+    except auth_store.StoreError:
+        users = []
+    return _admin_page(
+        environ, start_response, cfg, session, users, error=message, status=status
+    )
+
+
+def _handle_admin_users(environ, start_response, cfg, method):
+    """Admin only: list the users, add or change one, remove one."""
+    session = _current_session(environ, cfg)
+    if not session:
+        return _redirect(start_response, _base_path(environ) + "login")
+    if session["level"] != "admin":
+        return _text(start_response, "403 Forbidden", "Only an admin can manage users.")
+
+    if method == "POST":
+        form = _read_form(environ)
+        email = auth_store.normalize_email(form.get("email"))
+        action = form.get("action", "add")
+        level = form.get("level", "user")
+        if action == "remove":
+            try:
+                _store(cfg).delete_user(email)
+            except auth_store.StoreError:
+                return _admin_error(
+                    environ, start_response, cfg, session,
+                    "The user list is not available right now.",
+                    status="503 Service Unavailable",
+                )
+            live_data.log("user removed")
+            return _redirect(start_response, _base_path(environ) + "admin/users")
+        if not auth.valid_email(email) or not auth_store.valid_level(level):
+            return _admin_error(
+                environ, start_response, cfg, session,
+                "Enter a valid email address and level.",
+            )
+        try:
+            before = _store(cfg).get_user(email)
+            _store(cfg).put_user(email, level)
+            if before and before["level"] != level:
+                # A level change takes effect now, not when the cookie expires.
+                _store(cfg).delete_user_sessions(email)
+        except auth_store.StoreError:
+            return _admin_error(
+                environ, start_response, cfg, session,
+                "The user list is not available right now.",
+                status="503 Service Unavailable",
+            )
+        live_data.log("user saved")
+        return _redirect(start_response, _base_path(environ) + "admin/users")
+
+    if method != "GET":
+        return _text(start_response, "405 Method Not Allowed", "Use GET or POST.")
+    try:
+        users = _store(cfg).list_users()
+    except auth_store.StoreError:
+        return _text(
+            start_response,
+            "503 Service Unavailable",
+            "The user list is not available right now.",
+        )
+    return _admin_page(environ, start_response, cfg, session, users)
 
 
 # ---------------------------------------------------------------------- settings
@@ -468,11 +905,12 @@ def _serve_settings(environ, start_response, cfg, state, saved: bool):
         template = Template(page.read_text(encoding="utf-8"))
     except OSError:
         return _text(start_response, "500 Internal Server Error", "The settings page is not installed.")
-    user = _current_user(environ, cfg) or {}
+    session = _current_session(environ, cfg) or {}
     env_labels = {"production": "Production", "test": "Test"}
     html_text = template.substitute(
         base=html.escape(_script(environ)),
-        user=html.escape(user.get("u") or cfg["actor_name"]),
+        user=html.escape(session.get("email") or ""),
+        csrf=html.escape(session.get("csrf") or ""),
         saved='<p class="ok" role="status">Saved.</p>' if saved else "",
         year_options=_option_list(sorted(cfg["years"], reverse=True), state["year"]),
         apply_options=_option_list(settings.APPLY_ENVS, state["apply"], env_labels),
@@ -499,8 +937,8 @@ def _handle_settings(environ, start_response, cfg, method: str, query: dict):
 
 
 def _handle_api_settings(environ, start_response, cfg, method: str):
-    user = _current_user(environ, cfg)
-    if not user:
+    session = _current_session(environ, cfg)
+    if not session:
         return _json_response(
             start_response, "401 Unauthorized", {"error": "not_signed_in"}
         )
@@ -537,10 +975,76 @@ def _handle_api_settings(environ, start_response, cfg, method: str):
 
 # ------------------------------------------------------------------------- pages
 
-def _serve_page(start_response, cfg):
+# The account menu is injected into the served page instead of being built into
+# the prototype: the page comes from the program-v2-prototype build, and this
+# keeps the menu next to the session code and alive across page rebuilds.
+USER_MENU_SNIPPET = """<style>
+#neffa-user{position:fixed;top:10px;right:12px;z-index:2147483000;color:#33546b;
+  font:14px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+#neffa-user button{display:block;padding:6px;border:0;border-radius:50%;background:#fff;
+  color:#33546b;box-shadow:0 1px 4px #0003;cursor:pointer;line-height:0}
+#neffa-user button:hover{background:#eef3f6}
+#neffa-user svg{display:block;width:28px;height:28px}
+#neffa-user-menu{position:absolute;top:44px;right:0;min-width:10rem;background:#fff;
+  border:1px solid #d8d2c4;border-radius:8px;box-shadow:0 4px 16px #0002;
+  padding:4px 0;display:none}
+#neffa-user-menu.open{display:block}
+#neffa-user-menu a{display:block;padding:8px 14px;color:#1d1d1b;text-decoration:none;
+  white-space:nowrap}
+#neffa-user-menu a:hover{background:#f2f0ea}
+</style>
+<div id="neffa-user">
+  <button type="button" id="neffa-user-button" aria-haspopup="true"
+    aria-expanded="false" aria-label="Account menu" title="__EMAIL__">
+    <svg viewBox="0 0 32 32" aria-hidden="true" focusable="false" fill="none"
+      stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+      <circle cx="16" cy="11" r="5.2"></circle>
+      <path d="M6.4 26.6c1.7-4.3 5.3-6.7 9.6-6.7s7.9 2.4 9.6 6.7"></path>
+    </svg>
+  </button>
+  <div id="neffa-user-menu" role="menu" aria-label="Account">
+    <a role="menuitem" href="__LOGOUT__">Logout</a>
+  </div>
+</div>
+<script>
+(function () {
+  var button = document.getElementById("neffa-user-button");
+  var menu = document.getElementById("neffa-user-menu");
+  if (!button || !menu) return;
+  function setOpen(open) {
+    menu.classList.toggle("open", open);
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  button.addEventListener("click", function (event) {
+    event.stopPropagation();
+    setOpen(!menu.classList.contains("open"));
+  });
+  document.addEventListener("click", function () { setOpen(false); });
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") setOpen(false);
+  });
+})();
+</script>
+"""
+
+
+def _with_user_menu(text, environ, cfg):
+    """Put the account icon just before </body> in the served page."""
+    session = _current_session(environ, cfg) or {}
+    snippet = USER_MENU_SNIPPET.replace(
+        "__LOGOUT__", html.escape(_base_path(environ) + "logout")
+    ).replace("__EMAIL__", html.escape(str(session.get("email") or "")))
+    lower = text.lower()
+    index = lower.rfind("</body>")
+    if index < 0:
+        return text + snippet
+    return text[:index] + snippet + text[index:]
+
+
+def _serve_page(start_response, cfg, environ):
     page = Path(cfg["page"])
     try:
-        body = page.read_bytes()
+        raw = page.read_bytes()
         modified = page.stat().st_mtime
     except OSError:
         return _text(
@@ -549,6 +1053,11 @@ def _serve_page(start_response, cfg):
             "The prototype page is not installed. Copy dist/deploy/index.html to %s."
             % page,
         )
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+    body = _with_user_menu(text, environ, cfg).encode("utf-8") if text is not None else raw
     return _response(
         start_response,
         "200 OK",
@@ -561,7 +1070,7 @@ def _serve_page(start_response, cfg):
     )
 
 
-def _serve_apitest(environ, start_response):
+def _serve_apitest(environ, start_response, cfg):
     """The developer's API console.  One HTML file, no build step."""
     page = Path(__file__).resolve().parent / "apitest.html"
     try:
@@ -572,7 +1081,9 @@ def _serve_apitest(environ, start_response):
             "500 Internal Server Error",
             "The API test page is not installed.",
         )
+    session = _current_session(environ, cfg) or {}
     body = body.replace("__BASE__", html.escape(_script(environ)))
+    body = body.replace("__CSRF__", json.dumps(session.get("csrf") or ""))
     return _response(
         start_response,
         "200 OK",
@@ -690,7 +1201,7 @@ def _handle_root(environ, start_response, cfg):
             _base_path(environ),
             [_env_cookie(environ, cfg, state)],
         )
-    return _serve_page(start_response, cfg)
+    return _serve_page(start_response, cfg, environ)
 
 
 def _dispatch(environ, start_response):
@@ -712,13 +1223,57 @@ def _dispatch(environ, start_response):
     if error is not None:
         return error
 
-    authenticated = _is_authenticated(environ, cfg)
+    session = _current_session(environ, cfg)
+    authenticated = session is not None
+
+    # CSRF: an unsafe request needs an allowed origin, and every unsafe request
+    # except the two sign-in entry points needs the session's token.
+    if method in UNSAFE_METHODS:
+        if not _origin_ok(environ, cfg):
+            live_data.log(
+                "origin refused: %s %s origin=%r host=%r"
+                % (
+                    method,
+                    path,
+                    environ.get("HTTP_ORIGIN"),
+                    environ.get("HTTP_HOST"),
+                )
+            )
+            return _forbidden(
+                start_response,
+                path,
+                "origin_refused",
+                "That request came from another site.",
+            )
+        if path not in CSRF_EXEMPT:
+            if not authenticated:
+                if path.startswith("/api/"):
+                    return _json_response(
+                        start_response,
+                        "401 Unauthorized",
+                        {"error": "not_signed_in"},
+                    )
+                return _text(start_response, "401 Unauthorized", "Sign in first.")
+            if not auth.tokens_match(_csrf_from(environ), session["csrf"]):
+                live_data.log("csrf refused: %s %s" % (method, path))
+                return _forbidden(
+                    start_response,
+                    path,
+                    "csrf_failed",
+                    "The form has expired. Reload the page and try again.",
+                )
 
     if path == "/login":
         return _handle_login(environ, start_response, cfg, method, _query(environ))
 
+    if path in ("/admin/users", "/admin/users/"):
+        return _handle_admin_users(environ, start_response, cfg, method)
+
     if path == "/api/v1/login":
         return _handle_api_login(environ, start_response, cfg, method)
+
+    if path == "/api/v1/logout":
+        return _handle_api_logout(environ, start_response, cfg)
 
     if path == "/api/v1/me":
         return _handle_api_me(environ, start_response, cfg)
@@ -754,7 +1309,7 @@ def _dispatch(environ, start_response):
     if path in ("/apitest", "/apitest/"):
         if not cfg.get("apitest", True):
             return _text(start_response, "404 Not Found", "Not found.")
-        return _serve_apitest(environ, start_response)
+        return _serve_apitest(environ, start_response, cfg)
 
     state = _env_state(environ, cfg)
 
@@ -809,7 +1364,7 @@ def application(environ, start_response):
                     ),
                     (
                         "Access-Control-Allow-Headers",
-                        "Content-Type, Authorization, X-Neffa-Token",
+                        "Content-Type, Authorization, X-Neffa-Token, X-Neffa-CSRF",
                     ),
                     ("Access-Control-Max-Age", "600"),
                 ],

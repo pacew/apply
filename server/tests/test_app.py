@@ -19,6 +19,7 @@ if SERVER_DIR not in sys.path:
 
 import app
 import auth
+import auth_store
 import live_data
 
 
@@ -45,12 +46,25 @@ class AppTests(unittest.TestCase):
                     "years": [2027, 2026],
                     "apply_env": "production",
                     "schedule_env": "production",
+                    # D2: the email link is the real route.  The shared password
+                    # stays on so the rest of the suite can sign in.
+                    "password_login": True,
+                    "mail_delivery": "log",
+                    "login_url_base": "https://apply.neffa.org/program.py",
+                    "session_days": 30,
                 },
                 stream,
             )
+        app.STORE = auth_store.MemoryStore()
+        app.STORE.put_user("program@neffa.org", "admin")
+        # The shared committee password signs in as this non-admin account.
+        app.STORE.put_user("anonymous", "user")
         _status, _headers, self.cookie = self.login()
+        _status, _headers, body = self.call("GET", "/api/v1/me", cookie=self.cookie)
+        self.csrf = json.loads(body.decode("utf-8"))["csrf"]
 
     def tearDown(self):
+        app.STORE = None
         os.environ.pop("PROGRAM_HOME", None)
         self.temp.cleanup()
 
@@ -68,6 +82,7 @@ class AppTests(unittest.TestCase):
         origin="",
         token="",
         authorization="",
+        csrf=None,
     ):
         if json_body is not None:
             body = json.dumps(json_body).encode("utf-8")
@@ -88,6 +103,7 @@ class AppTests(unittest.TestCase):
             "HTTP_COOKIE": cookie,
             "HTTP_ORIGIN": origin,
             "HTTP_X_NEFFA_TOKEN": token,
+            "HTTP_X_NEFFA_CSRF": getattr(self, "csrf", "") if csrf is None else csrf,
             "HTTP_AUTHORIZATION": authorization,
             "HTTPS": "on",
             "wsgi.url_scheme": "https",
@@ -127,6 +143,11 @@ class AppTests(unittest.TestCase):
         cookie = self.cookie_value(headers)
         return status, headers, cookie
 
+    def admin_session(self):
+        """A fresh admin session and its CSRF token, for the admin page."""
+        session = app.STORE.create_session("program@neffa.org", "admin")
+        return "neffa_program=" + session["token"], session["csrf"]
+
     # -------------------------------------------------------------------- tests
 
     def test_health_needs_no_login(self):
@@ -142,6 +163,12 @@ class AppTests(unittest.TestCase):
     def test_login_page(self):
         status, _, body = self.call(path="/login")
         self.assertEqual(status, "200 OK")
+        self.assertIn(b'name="email"', body)
+        self.assertIn(b'name="password"', body)
+
+    def test_password_login_page_is_still_available(self):
+        status, _, body = self.call(path="/login", query="password=1")
+        self.assertEqual(status, "200 OK")
         self.assertIn(b'name="password"', body)
 
     def test_login_failure(self):
@@ -149,11 +176,39 @@ class AppTests(unittest.TestCase):
         self.assertEqual(status, "401 Unauthorized")
         self.assertIn(b"did not match", body)
 
+    def test_shared_password_signs_in_as_the_anon_account(self):
+        status, _, body = self.call("GET", "/api/v1/me", cookie=self.cookie)
+        self.assertEqual(status, "200 OK")
+        me = json.loads(body.decode("utf-8"))
+        self.assertEqual(me["email"], "anonymous")
+        self.assertEqual(me["level"], "user")
+
+    def test_shared_password_is_not_admin(self):
+        status, _, _ = self.call("GET", "/admin/users", cookie=self.cookie)
+        self.assertEqual(status, "403 Forbidden")
+
+    def test_shared_password_refused_when_the_anon_row_is_gone(self):
+        app.STORE.delete_user("anonymous")
+        status, _, body = self.call(
+            "POST", "/login", form={"password": self.PASSWORD}
+        )
+        self.assertEqual(status, "503 Service Unavailable")
+        self.assertIn(b"not set up", body)
+
     def test_login_success_and_page(self):
         self.assertTrue(self.cookie.startswith("neffa_program="))
         status, _, body = self.call(cookie=self.cookie)
         self.assertEqual(status, "200 OK")
         self.assertIn(b"page", body)
+
+    def test_page_has_the_account_menu(self):
+        status, _, body = self.call(cookie=self.cookie)
+        self.assertEqual(status, "200 OK")
+        text = body.decode("utf-8")
+        self.assertIn('id="neffa-user"', text)
+        self.assertIn('href="/program.py/logout"', text)
+        self.assertIn("Logout", text)
+        self.assertIn('title="anonymous"', text)
 
     def test_logout_clears_cookie(self):
         status, headers, _ = self.call(path="/logout", cookie=self.cookie)
@@ -281,8 +336,9 @@ class AppTests(unittest.TestCase):
     def test_api_login_returns_token_and_user(self):
         data = self.api_login()
         self.assertTrue(data["token"])
-        self.assertEqual(data["user"]["name"], "Program Chair")
-        self.assertEqual(data["user"]["role"], "program_chair")
+        self.assertTrue(data["csrf"])
+        self.assertEqual(data["user"]["email"], "anonymous")
+        self.assertEqual(data["user"]["level"], "user")
         self.assertGreater(data["expiresIn"], 0)
 
     def test_api_login_wrong_password(self):
@@ -297,8 +353,9 @@ class AppTests(unittest.TestCase):
         status, _, body = self.call("GET", "/api/v1/me", token=token)
         self.assertEqual(status, "200 OK")
         me = json.loads(body.decode("utf-8"))
-        self.assertEqual(me["name"], "Program Chair")
-        self.assertEqual(me["role"], "program_chair")
+        self.assertEqual(me["email"], "anonymous")
+        self.assertEqual(me["level"], "user")
+        self.assertTrue(me["csrf"])
         self.assertEqual(me["year"], 2027)
         self.assertEqual(me["apply"], "production")
         self.assertEqual(me["schedule"], "production")
@@ -494,6 +551,226 @@ class AppTests(unittest.TestCase):
         )
         self.assertEqual(status, "302 Found")
         self.assertEqual(self.header(headers, "Location"), "/program.py/")
+
+    # ------------------------------------------------------------ email links
+
+    def test_email_login_link_round_trip(self):
+        app.STORE.put_user("chair@example.org", "user")
+        captured = {}
+
+        def fake_send(cfg, to_email, link):
+            captured["email"] = to_email
+            captured["link"] = link
+
+        with mock.patch.object(app.mail, "send_login_link", fake_send):
+            status, _, body = self.call(
+                "POST", "/login", form={"email": "Chair@Example.org"}
+            )
+        self.assertEqual(status, "200 OK")
+        self.assertIn(b"sign-in link", body)
+        self.assertEqual(captured["email"], "chair@example.org")
+        self.assertIn("token=", captured["link"])
+
+        token = captured["link"].split("token=", 1)[1]
+        status, headers, _ = self.call("GET", "/login", query="token=" + token)
+        self.assertEqual(status, "302 Found")
+        cookie = self.cookie_value(headers)
+        self.assertTrue(cookie)
+
+        status, _, body = self.call("GET", "/api/v1/me", cookie=cookie)
+        self.assertEqual(status, "200 OK")
+        me = json.loads(body.decode("utf-8"))
+        self.assertEqual(me["email"], "chair@example.org")
+        self.assertEqual(me["level"], "user")
+
+        # A link works once.
+        status, _, _ = self.call("GET", "/login", query="token=" + token)
+        self.assertEqual(status, "401 Unauthorized")
+
+    def test_email_login_unknown_address_is_quiet(self):
+        with mock.patch.object(app.mail, "send_login_link") as send:
+            status, _, body = self.call(
+                "POST", "/login", form={"email": "nobody@example.org"}
+            )
+        self.assertEqual(status, "200 OK")
+        self.assertIn(b"If that address is on the list", body)
+        send.assert_not_called()
+
+    def test_email_login_rate_limited(self):
+        app.STORE.put_user("chair@example.org", "user")
+        with mock.patch.object(app.mail, "send_login_link") as send:
+            self.call("POST", "/login", form={"email": "chair@example.org"})
+            self.call("POST", "/login", form={"email": "chair@example.org"})
+        self.assertEqual(send.call_count, 1)
+
+    # -------------------------------------------------------------- CSRF gate
+
+    def test_csrf_missing_is_refused(self):
+        status, _, body = self.call(
+            "PUT",
+            "/api/v1/settings",
+            json_body={"year": 2026},
+            cookie=self.cookie,
+            csrf="",
+        )
+        self.assertEqual(status, "403 Forbidden")
+        self.assertEqual(json.loads(body.decode("utf-8"))["error"], "csrf_failed")
+
+    def test_csrf_wrong_is_refused(self):
+        status, _, body = self.call(
+            "PUT",
+            "/api/v1/settings",
+            json_body={"year": 2026},
+            cookie=self.cookie,
+            csrf="not-the-token",
+        )
+        self.assertEqual(status, "403 Forbidden")
+
+    def test_csrf_right_is_accepted(self):
+        status, _, _ = self.call(
+            "PUT",
+            "/api/v1/settings",
+            json_body={"year": 2026},
+            cookie=self.cookie,
+        )
+        self.assertEqual(status, "200 OK")
+
+    def test_form_post_needs_csrf(self):
+        status, headers, _ = self.call(
+            "POST",
+            "/settings",
+            form={"year": "2026"},
+            cookie=self.cookie,
+            csrf="",
+        )
+        self.assertEqual(status, "403 Forbidden")
+
+    def test_form_post_with_csrf_succeeds(self):
+        status, _, _ = self.call(
+            "POST",
+            "/settings",
+            form={"year": "2026", "csrf": self.csrf},
+            cookie=self.cookie,
+        )
+        self.assertEqual(status, "302 Found")
+
+    def test_origin_from_another_site_is_refused(self):
+        status, _, body = self.call(
+            "PUT",
+            "/api/v1/settings",
+            json_body={"year": 2026},
+            cookie=self.cookie,
+            origin="https://evil.example",
+        )
+        self.assertEqual(status, "403 Forbidden")
+        self.assertEqual(json.loads(body.decode("utf-8"))["error"], "origin_refused")
+
+    def test_allowed_origin_is_accepted(self):
+        status, _, _ = self.call(
+            "PUT",
+            "/api/v1/settings",
+            json_body={"year": 2026},
+            cookie=self.cookie,
+            origin="http://localhost:18411",
+        )
+        self.assertEqual(status, "200 OK")
+
+    def test_origin_is_normalized_for_case_and_trailing_slash(self):
+        status, _, _ = self.call(
+            "PUT",
+            "/api/v1/settings",
+            json_body={"year": 2026},
+            cookie=self.cookie,
+            origin="HTTP://LOCALHOST:18411/",
+        )
+        self.assertEqual(status, "200 OK")
+
+    def test_ai_local_origin_is_accepted(self):
+        status, _, _ = self.call(
+            "PUT",
+            "/api/v1/settings",
+            json_body={"year": 2026},
+            cookie=self.cookie,
+            origin="http://ai.local:18411",
+        )
+        self.assertEqual(status, "200 OK")
+
+    def test_null_origin_is_treated_as_absent(self):
+        # Chromium sends Origin: null on a form POST from a no-referrer page.
+        status, _, _ = self.call(
+            "PUT",
+            "/api/v1/settings",
+            json_body={"year": 2026},
+            cookie=self.cookie,
+            origin="null",
+        )
+        self.assertEqual(status, "200 OK")
+
+    def test_login_post_with_null_origin_is_accepted(self):
+        status, headers, _ = self.call(
+            "POST",
+            "/login",
+            form={"password": self.PASSWORD},
+            origin="null",
+        )
+        self.assertEqual(status, "302 Found")
+        self.assertTrue(self.cookie_value(headers))
+
+    def test_login_post_from_a_foreign_origin_is_refused(self):
+        status, _, body = self.call(
+            "POST",
+            "/login",
+            form={"password": self.PASSWORD},
+            origin="https://evil.example",
+        )
+        self.assertEqual(status, "403 Forbidden")
+        self.assertIn(b"another site", body)
+
+    # ----------------------------------------------------------------- admin
+
+    def test_admin_page_lists_and_adds_users(self):
+        cookie, csrf = self.admin_session()
+        status, _, body = self.call("GET", "/admin/users", cookie=cookie)
+        self.assertEqual(status, "200 OK")
+        self.assertIn(b"program@neffa.org", body)
+        status, _, _ = self.call(
+            "POST",
+            "/admin/users",
+            form={"email": "new@example.org", "level": "user"},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertEqual(status, "302 Found")
+        self.assertEqual(app.STORE.get_user("new@example.org")["level"], "user")
+
+    def test_admin_page_removes_a_user(self):
+        app.STORE.put_user("gone@example.org", "user")
+        cookie, csrf = self.admin_session()
+        status, _, _ = self.call(
+            "POST",
+            "/admin/users",
+            form={"email": "gone@example.org", "action": "remove"},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertEqual(status, "302 Found")
+        self.assertIsNone(app.STORE.get_user("gone@example.org"))
+
+    def test_admin_page_needs_admin(self):
+        app.STORE.put_user("chair@example.org", "user")
+        session = app.STORE.create_session("chair@example.org", "user")
+        cookie = "neffa_program=" + session["token"]
+        status, _, _ = self.call("GET", "/admin/users", cookie=cookie)
+        self.assertEqual(status, "403 Forbidden")
+
+    def test_api_logout_ends_the_session(self):
+        status, headers, _ = self.call(
+            "POST", "/api/v1/logout", cookie=self.cookie
+        )
+        self.assertEqual(status, "204 No Content")
+        self.assertIn("Max-Age=0", self.header(headers, "Set-Cookie"))
+        status, _, _ = self.call("GET", "/api/v1/me", cookie=self.cookie)
+        self.assertEqual(status, "401 Unauthorized")
 
 
 if __name__ == "__main__":

@@ -34,6 +34,14 @@ DEFAULTS = {
     "pdb_password_file": "~/aux/neffadb_passwd",
     "download_url": "https://apply.neffa.org/download.php",
     "session_hours": 12,
+    "session_days": 30,
+    "password_login": True,
+    "legacy_email": "anonymous",
+    "mail_delivery": "smtp",
+    "smtp_host": "email-smtp.us-east-1.amazonaws.com",
+    "smtp_port": 587,
+    "smtp_from": "program@neffa.org",
+    "login_url_base": "https://apply.neffa.org/program.py",
     "apitest": True,
     "cookie_name": "neffa_program",
     "env_cookie_name": "neffa_program_env",
@@ -43,6 +51,7 @@ DEFAULTS = {
         "http://localhost:18411",
         "http://127.0.0.1:18411",
         "http://ai:18411",
+        "http://ai.local:18411",
         "http://k.pacew.org:18411",
         "http://localhost:18412",
         "http://127.0.0.1:18412",
@@ -151,9 +160,23 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
         cfg["year"] = int(cfg["year"])
         cfg["years"] = [int(y) for y in cfg["years"]]
         cfg["session_hours"] = int(cfg["session_hours"])
+        cfg["session_days"] = int(cfg["session_days"])
+        cfg["smtp_port"] = int(cfg.get("smtp_port") or 587)
         cfg["pdb_port"] = int(cfg.get("pdb_port") or 3306)
     except (TypeError, ValueError) as exc:
         raise ConfigError("config.json has a non-numeric year, hours or port") from exc
+
+    # D2: email sign-in is the normal route.  The shared committee password is
+    # the interim way in while the accounts are introduced: it signs in as the
+    # non-admin anonymous account (legacy_email), and it is turned off once
+    # everyone has an email account.
+    cfg["password_login"] = bool(
+        cfg.get("password_login", DEFAULTS["password_login"])
+    )
+    cfg["mail_delivery"] = str(cfg.get("mail_delivery") or "smtp")
+    if cfg["mail_delivery"] not in ("smtp", "log"):
+        raise ConfigError("mail_delivery must be 'smtp' or 'log'")
+    cfg["login_url_base"] = str(cfg.get("login_url_base") or "").rstrip("/")
 
     # An empty login path means "use the local mysql client defaults", which is
     # how the development copy on ai.local reaches its apply-pace database.

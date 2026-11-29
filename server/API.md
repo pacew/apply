@@ -11,12 +11,25 @@ The development server on `ai.local` runs the same app under Apache at
 optional.  CORS allows the origins in `allowed_origins` in the runtime
 `config.json`.
 
-## Authentication
+## Authentication (D2)
 
-Two independent committee passwords and one superuser role for now.  Either
-password signs in.  They exist so one person can change theirs without locking
-the other out; `set_password.py --slot 1` and `--slot 2` set them, and the
-cookie secret is preserved unless `--rotate-sessions` is given.
+Accounts live in the apply database (`p_users`; see `README.md` and
+`auth_schema.sql`).  The normal sign-in is an email link.  The shared committee
+password is the interim way in (`password_login`, on by default); it signs in as
+the non-admin `anonymous` account.
+
+```
+POST /program.py/login              email=... (form)
+200 HTML: "If that address is on the list, a sign-in link has been sent."
+GET  /program.py/login?token=...    the link; sets the session cookie
+```
+
+The email goes out through the same SMTP path as the PHP mailer.  The link is
+single use and lasts 15 minutes; only its SHA-256 is stored.  A link starts a
+30-day server-side session: the cookie holds a random session id, and the email,
+level, CSRF token and expiry live in `p_sessions`.
+
+Shared committee password (interim):
 
 ```
 POST /api/v1/login
@@ -24,20 +37,23 @@ Content-Type: application/json
 
 {"password": "..."}
 
-200 {"token": "...", "user": {"name": "Program Chair", "role": "program_chair"},
-     "expiresIn": 43200}
+200 {"token": "<session id>", "csrf": "…",
+     "user": {"email": "anonymous", "level": "user"},
+     "expiresIn": 2592000}
 401 {"error": "invalid_password"}
+403 {"error": "password_login_disabled"}
 ```
+
+The password signs in as `anonymous`; admin functions need an email account.
 
 Login does **not** set the festival year or test/production choice.  That is
 under `/settings`.
 
-The token is the same signed session token used by the browser cookie.  Send it
-on later calls as either header:
+Send the session id on later calls as either header:
 
 ```
-X-Neffa-Token: <token>
-Authorization: Bearer <token>
+X-Neffa-Token: <session id>
+Authorization: Bearer <session id>
 ```
 
 The production page uses the HttpOnly cookie instead and needs no header.
@@ -46,11 +62,25 @@ The production page uses the HttpOnly cookie instead and needs no header.
 
 ```
 GET /api/v1/me
-200 {"name": "Program Chair", "role": "program_chair",
+200 {"email": "chair@example.org", "level": "user", "csrf": "…",
      "year": 2027, "apply": "production", "schedule": "production",
      "expiresAt": 1790000000}
 401 {"error": "not_signed_in"}
 ```
+
+**CSRF.** Every session has a CSRF token, returned by `/me` and embedded in the
+HTML forms.  Every unsafe request (`POST`, `PUT`, `PATCH`, `DELETE`) must send it
+in `X-Neffa-CSRF` or a `csrf` form field; missing or wrong is
+`403 {"error": "csrf_failed"}`.  The two sign-in entry points are exempt from
+the token (there is no session yet) but still get the origin check: an unsafe
+request from another origin is `403 {"error": "origin_refused"}`.
+
+```
+POST /api/v1/logout
+204, Set-Cookie: neffa_program=; Max-Age=0
+```
+
+Logout deletes this browser's session row only; other browsers stay signed in.
 
 `year`, `apply` and `schedule` may still be given as query parameters on `/me`
 for a one-off read.  The normal way to change them for a session is `PUT
@@ -74,11 +104,13 @@ the development frontend.  Login never touches it.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| POST | `/api/v1/login` | password → token + user |
-| GET | `/api/v1/me` | name, role, selected year/environments |
+| POST | `/api/v1/login` | password → session (development fallback only) |
+| POST | `/api/v1/logout` | end this browser's session |
+| GET | `/api/v1/me` | email, level, CSRF token, selected year/environments |
+| GET/POST | `/program.py/admin/users` | add, change, remove users (admin only) |
 | GET | `/api/v1/settings` | current workspace choices |
-| PUT | `/api/v1/settings` | change year/apply/schedule |
-| GET | `/program.py/settings` | HTML settings form |
+| PUT | `/api/v1/settings` | change year/apply/schedule (needs CSRF) |
+| GET | `/program.py/settings` | HTML settings form (needs CSRF to save) |
 | GET | `/health` | `ok`, no login |
 | GET | `/data/Applications-YYYY.csv` | live applications (read-only) |
 | GET | `/data/Performers.csv` | live performers |
