@@ -470,13 +470,22 @@ def _start_session(environ, start_response, cfg, email, level, next_path):
 
 
 def _email_login_page(
-    environ, start_response, cfg, next_path, *, error="", notice="", status="200 OK"
+    environ,
+    start_response,
+    cfg,
+    next_path,
+    *,
+    error="",
+    notice="",
+    notice_link="",
+    status="200 OK",
 ):
     page = auth.email_login_page(
         script=_script(environ),
         next_path=next_path,
         error=error,
         notice=notice,
+        notice_link=notice_link,
         password_link=bool(cfg.get("password_login")),
         shared_email=str(cfg.get("legacy_email") or ""),
     )
@@ -610,17 +619,34 @@ def _handle_login(environ, start_response, cfg, method: str, query: dict):
     # the list, so the page cannot be used to find out who is.
     email = auth_store.normalize_email(form.get("email"))
     notice = "If that address is on the list, a sign-in link has been sent."
+    notice_link = ""
     if auth.valid_email(email):
         try:
-            if _store(cfg).get_user(email) and not _store(cfg).recent_login_link(email):
+            user = _store(cfg).get_user(email)
+            # Log delivery sends nothing, so the per-address cooldown (which
+            # exists to stop mail spam) is not needed on the development host.
+            fresh = (
+                cfg.get("mail_delivery") == "log"
+                or not _store(cfg).recent_login_link(email)
+            )
+            if user and fresh:
                 token = _store(cfg).create_login_link(email)
                 base = cfg.get("login_url_base") or _base_path(environ).rstrip("/")
                 link = "%s/login?token=%s" % (base, quote(token))
                 mail.send_login_link(cfg, email, link)
+                if cfg.get("mail_delivery") == "log":
+                    # Development: no mail goes out, so show the link here.
+                    notice = "Development mode: no email is sent."
+                    notice_link = link
         except (auth_store.StoreError, mail.MailError) as exc:
             live_data.log("sign-in link failed: %s" % exc)
     return _email_login_page(
-        environ, start_response, cfg, next_path, notice=notice
+        environ,
+        start_response,
+        cfg,
+        next_path,
+        notice=notice,
+        notice_link=notice_link,
     )
 
 

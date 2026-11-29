@@ -570,6 +570,9 @@ class AppTests(unittest.TestCase):
         self.assertIn(b"sign-in link", body)
         self.assertEqual(captured["email"], "chair@example.org")
         self.assertIn("token=", captured["link"])
+        # With log delivery, the link is shown in the notice box.
+        self.assertIn(b"Development mode", body)
+        self.assertIn(captured["link"].encode("utf-8"), body)
 
         token = captured["link"].split("token=", 1)[1]
         status, headers, _ = self.call("GET", "/login", query="token=" + token)
@@ -596,12 +599,50 @@ class AppTests(unittest.TestCase):
         self.assertIn(b"If that address is on the list", body)
         send.assert_not_called()
 
-    def test_email_login_rate_limited(self):
+    def test_email_login_rate_limited_in_smtp_mode(self):
+        path = os.path.join(self.home, "config.json")
+        with open(path) as stream:
+            cfg = json.load(stream)
+        cfg["mail_delivery"] = "smtp"
+        with open(path, "w") as stream:
+            json.dump(cfg, stream)
         app.STORE.put_user("chair@example.org", "user")
         with mock.patch.object(app.mail, "send_login_link") as send:
             self.call("POST", "/login", form={"email": "chair@example.org"})
             self.call("POST", "/login", form={"email": "chair@example.org"})
         self.assertEqual(send.call_count, 1)
+
+    def test_email_login_log_mode_is_not_throttled(self):
+        # No email is sent, so the cooldown that stops mail spam is skipped and
+        # every request shows a fresh link in the notice box.
+        app.STORE.put_user("chair@example.org", "user")
+        with mock.patch.object(app.mail, "send_login_link") as send:
+            _status, _, body_one = self.call(
+                "POST", "/login", form={"email": "chair@example.org"}
+            )
+            _status, _, body_two = self.call(
+                "POST", "/login", form={"email": "chair@example.org"}
+            )
+        self.assertEqual(send.call_count, 2)
+        self.assertIn(b"Open the sign-in link", body_one)
+        self.assertIn(b"Open the sign-in link", body_two)
+
+    def test_email_login_link_is_not_shown_in_smtp_mode(self):
+        path = os.path.join(self.home, "config.json")
+        with open(path) as stream:
+            cfg = json.load(stream)
+        cfg["mail_delivery"] = "smtp"
+        with open(path, "w") as stream:
+            json.dump(cfg, stream)
+        app.STORE.put_user("chair@example.org", "user")
+        with mock.patch.object(app.mail, "send_login_link") as send:
+            status, _, body = self.call(
+                "POST", "/login", form={"email": "chair@example.org"}
+            )
+        self.assertEqual(status, "200 OK")
+        self.assertIn(b"If that address is on the list", body)
+        self.assertNotIn(b"Open the sign-in link", body)
+        send.assert_called_once()
 
     # -------------------------------------------------------------- CSRF gate
 

@@ -330,13 +330,24 @@ def email_login_page(
     next_path: str,
     error: str = "",
     notice: str = "",
+    notice_link: str = "",
     password_link: bool = False,
     shared_email: str = "",
 ) -> str:
     """The email form (D2), and the shared password form when it is enabled."""
     e = html.escape
     error_html = '<p class="error" role="alert">%s</p>' % e(error) if error else ""
-    notice_html = '<p class="notice" role="status">%s</p>' % e(notice) if notice else ""
+    if notice_link:
+        # Development, where no email is sent: put the link in the notice box.
+        notice_html = (
+            '<p class="notice" role="status">%s <a href="%s" rel="nofollow">'
+            "Open the sign-in link</a></p>"
+            % (e(notice or "Development mode."), e(notice_link))
+        )
+    elif notice:
+        notice_html = '<p class="notice" role="status">%s</p>' % e(notice)
+    else:
+        notice_html = ""
     password_link_html = ""
     if password_link:
         who = e(shared_email) if shared_email else "the shared account"

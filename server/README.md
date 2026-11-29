@@ -80,7 +80,8 @@ Config keys (all optional; defaults shown):
 
 On the development host, `mail_delivery: "log"` and
 `login_url_base: "http://ai:18411/program.py"` let you sign in without sending
-mail: the link is in Apache's error log.
+mail: the login page shows the link in its notice box, and it is also written to
+Apache's error log.
 
 The shared committee password is back for the transition.  It is on by default
 (`password_login`), the login page shows it under the email form, and it signs
