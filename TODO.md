@@ -77,20 +77,37 @@ one is not tied to the summer; do it when there is a quiet hour.
 - [ ] The shared password signs in as `anonymous` at the read-only `FC` level,
       so it cannot reach `/program.py/admin/users`; confirm that is enough for
       the pilot, then retire it.
-- [ ] Production still has `program@neffa.org` at level `admin` and `anonymous`
-      at the retired `user`.  After pulling the chair-role code, run
-      `mysql <db> < server/auth_schema.sql` there (the two guarded `update`
-      statements at the end are the migration).  Run it after the code, not
-      before: the old code refuses to start a session at level `A`.
+- [ ] A schema change goes out in this order: the code first, then
+      `server/auth_schema.sql`.  The old code refuses to start a session at a
+      level it does not know, so a row updated before the deploy turns that
+      person's sign-in into a 500.  (The chair-role migration went out this way
+      on production on 2026-12-02: `program@neffa.org` is now `A` and
+      `anonymous` is `FC`.)
 - [ ] The page's own "Working as" dropdown is not yet tied to the login role.
       The role ids match (`A`, `T`, `P`, `R`, `J`, `F`, `M`, `FC`, `FAM`), so
       the page can preselect the session's role and stop offering the others
       once the write path lands.
+- [ ] The page adds the `AD` (All Dance chair) role in v0.2.0; the login roles
+      do not have it yet.  Add it to `ROLES`, the authorized-email picker and
+      the docs so the two lists agree again.
 - [ ] Nothing stops a Program Chair or admin from removing the last admin row
       or demoting themselves; `p_users` is recoverable from the dump.
 - [ ] After adding any file under `server/` (or anywhere in this repo), run
       `python3 -m pytest tests/test_file_permissions.py`; the DSH tools create
       mode 600, which Apache (`www-data`) cannot read.
+
+## Database account (program server)
+
+- [ ] Write the short note to Seth and Josh on why the program server keeps one
+      database account.  Points: the Python server is an extension of apply and
+      runs in the same Unix account, so a second MySQL user would not be a
+      boundary (the PHP credentials are readable from the same files, by the
+      same `www-data`); the ADR-003 line "read-only at the database level"
+      should be reworded rather than met; the compensating control is that the
+      auth code names only `p_users`, `p_login_tokens` and `p_sessions`, which
+      `AuthTableScopeTests` asserts, every value reaches SQL as a hex literal,
+      and the database is dumped.  Ask whether they want it as an amendment to
+      ADR-003 or a note in the minutes.
 
 ## Environment / deployment
 

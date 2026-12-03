@@ -4,9 +4,13 @@ No database and no network: MySQLStore is tested against a patched
 live_data.run_mysql, and the mailer against a patched smtplib.
 """
 
+import ast
 import os
+import re
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 SERVER_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -286,6 +290,72 @@ class MailTests(unittest.TestCase):
         self.assertIn("SMTPDataError", logged)
         self.assertIn("554", logged)
         self.assertIn("Access denied", logged)
+
+SQL_VERB = re.compile(r"\b(?:select|insert|update|delete)\b", re.I)
+TABLE_REF = re.compile(
+    r"\b(?:from|into)\s+`?([A-Za-z_][A-Za-z0-9_]*)"
+    r"|\bupdate\s+`?([A-Za-z_][A-Za-z0-9_]*)\s+set\b",
+    re.I,
+)
+
+
+class AuthTableScopeTests(unittest.TestCase):
+    """The auth code names no table but its own three.
+
+    The program server writes p_users, p_login_tokens and p_sessions, so the
+    "read-only at the database level" note in ADR-003 cannot be met by choosing
+    a narrower MySQL account: the same account also runs the PHP application.
+    This test is the checkable part of the rule that replaces it.
+    """
+
+    def tables_named(self, path):
+        """Every table a module names in a string that reads like SQL."""
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+        docstrings = set()
+        for node in ast.walk(tree):
+            if not isinstance(
+                node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                continue
+            body = getattr(node, "body", [])
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(getattr(body[0], "value", None), ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                docstrings.add(id(body[0].value))
+        names = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                continue
+            if id(node) in docstrings or not SQL_VERB.search(node.value):
+                continue
+            for from_name, update_name in TABLE_REF.findall(node.value):
+                names.add(from_name or update_name)
+        return names
+
+    def test_the_store_names_only_the_p_tables(self):
+        self.assertEqual(
+            self.tables_named(auth_store.__file__),
+            {"p_users", "p_login_tokens", "p_sessions"},
+        )
+
+    def test_the_request_handlers_build_no_sql(self):
+        # Every write goes through auth_store.py; app.py only calls it.
+        self.assertEqual(self.tables_named(os.path.join(SERVER_DIR, "app.py")), set())
+
+    def test_the_scan_finds_a_table_from_another_database(self):
+        # The scan reads statements, so a table added to one is not missed.
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".py", delete=False, encoding="utf-8"
+        ) as stream:
+            stream.write('SQL = "select id from json where id = 1"\n')
+            path = stream.name
+        try:
+            self.assertEqual(self.tables_named(path), {"json"})
+        finally:
+            os.unlink(path)
 
 
 if __name__ == "__main__":
