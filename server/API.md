@@ -19,8 +19,8 @@ password is the interim way in (`password_login`, on by default); it signs in as
 the read-only `anonymous` account.
 
 Each account has one role.  The roles are the page's own "Working as" values
-(`A` Program Chair, `T P R J F M` the track chairs, `FC` and `FAM` read-only),
-plus `admin`.  `admin` and `A` may both edit the account list; nothing else in
+(`A` Program Chair, `T P R J F M` the track chairs, `AD` the All Dance chair,
+`FC` and `FAM` read-only), plus `admin`.  `admin` and `A` may both edit the account list; nothing else in
 the API differs between them yet.  A role is the string in `level`.
 
 ```

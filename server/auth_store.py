@@ -32,6 +32,7 @@ LOGIN_LINK_COOLDOWN = 60             # one link per address per minute
 #
 #   A     Program Chair (all tracks)
 #   T P R J F M   the six track chairs
+#   AD    All Dance chair (owns Contra & square, Couple dance, International)
 #   FC    All Tracks (read-only)
 #   FAM   Family chair (read-only, all tracks)
 #
@@ -46,6 +47,7 @@ ROLES = (
     ("J", "Ritual dance chair"),
     ("F", "Dance performance chair"),
     ("M", "Folk music & song chair"),
+    ("AD", "All Dance chair"),
     ("FC", "All Tracks (read-only)"),
     ("FAM", "Family chair (read-only, all tracks)"),
     ("admin", "full access, edits this list"),

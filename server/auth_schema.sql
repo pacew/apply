@@ -41,8 +41,9 @@ create table if not exists p_sessions (
 -- while the email accounts are introduced.  See legacy_email in settings.py.
 --
 -- The access levels are the page's own "Working as" identifiers (see ROLES in
--- auth_store.py): A is the Program Chair, T/P/R/J/F/M are the track chairs, FC
--- and FAM are read-only.  program@neffa.org belongs to Lynn, the Program Chair.
+-- auth_store.py): A is the Program Chair, T/P/R/J/F/M are the track chairs, AD
+-- is the All Dance chair, and FC and FAM are read-only.  program@neffa.org
+-- belongs to Lynn, the Program Chair.
 insert ignore into p_users (email, access_level)
 values ('program@neffa.org', 'A'),
        ('pace.willisson@gmail.com', 'admin'),

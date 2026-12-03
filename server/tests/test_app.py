@@ -36,6 +36,8 @@ class AppTests(unittest.TestCase):
             stream.write("<html><body>page</body></html>")
         with open(os.path.join(self.home, "web", "config.json"), "w") as stream:
             stream.write('{"format":"config.json v1"}')
+        with open(os.path.join(self.home, "web", "user-guide.html"), "w") as stream:
+            stream.write("<html><body><h1>Track Chair Guide</h1></body></html>")
         with open(os.path.join(self.home, "config.json"), "w") as stream:
             json.dump(
                 {
@@ -209,6 +211,34 @@ class AppTests(unittest.TestCase):
         status, _, body = self.call(cookie=self.cookie)
         self.assertEqual(status, "200 OK")
         self.assertIn(b"page", body)
+
+    def test_guide_is_served_beside_the_page(self):
+        status, headers, body = self.call("GET", "/user-guide.html", cookie=self.cookie)
+        self.assertEqual(status, "200 OK")
+        self.assertIn(b"Track Chair Guide", body)
+        self.assertEqual(self.header(headers, "Content-Type"), "text/html; charset=utf-8")
+        self.assertIn(b'id="neffa-user"', body)
+
+    def test_guide_sends_a_stranger_to_the_login(self):
+        status, headers, _ = self.call("GET", "/user-guide.html")
+        self.assertEqual(status, "302 Found")
+        location = self.header(headers, "Location")
+        self.assertTrue(location.startswith("/program.py/login"), location)
+        self.assertIn("next=/program.py/user-guide.html", location)
+
+    def test_missing_guide_is_not_found(self):
+        os.unlink(os.path.join(self.home, "web", "user-guide.html"))
+        status, _, _ = self.call("GET", "/user-guide.html", cookie=self.cookie)
+        self.assertEqual(status, "404 Not Found")
+
+    def test_digests_are_served_when_the_build_made_them(self):
+        status, _, _ = self.call("GET", "/digests.html", cookie=self.cookie)
+        self.assertEqual(status, "404 Not Found")
+        with open(os.path.join(self.home, "web", "digests.html"), "w") as stream:
+            stream.write("<html><body><h1>Weekly digests</h1></body></html>")
+        status, _, body = self.call("GET", "/digests.html", cookie=self.cookie)
+        self.assertEqual(status, "200 OK")
+        self.assertIn(b"Weekly digests", body)
 
     def test_page_has_the_account_menu(self):
         status, _, body = self.call(cookie=self.cookie)

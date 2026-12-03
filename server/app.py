@@ -3,6 +3,8 @@
 Routes (the trampoline is at /program.py, so SCRIPT_NAME is /program.py):
 
     /                       the prototype page
+    /user-guide.html        the track chair guide, beside the page
+    /digests.html           the weekly digests page, when it is installed
     /login                  email form; POST sends a sign-in link
     /login?token=...        the link; it starts a session
     /logout                 end this browser's session
@@ -61,6 +63,11 @@ STORE = None
 
 UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 CSRF_EXEMPT = ("/login", "/api/v1/login")
+
+# HTML files that sit beside the page and are served the same way.  The build
+# writes the user guide (PLAT-24) and the weekly digests (PLAT-15) there; the
+# page links to them with a relative address.
+DOC_PAGES = ("user-guide.html", "digests.html")
 
 
 def _store(cfg):
@@ -1115,23 +1122,47 @@ def _with_user_menu(text, environ, cfg):
     return text[:index] + snippet + text[index:]
 
 
+def _html_with_menu(path, environ, cfg):
+    """The file's bytes with the account menu, or (None, None) if it is missing."""
+    try:
+        raw = Path(path).read_bytes()
+        modified = Path(path).stat().st_mtime
+    except OSError:
+        return None, None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw, modified
+    return _with_user_menu(text, environ, cfg).encode("utf-8"), modified
+
+
 def _serve_page(start_response, cfg, environ):
     page = Path(cfg["page"])
-    try:
-        raw = page.read_bytes()
-        modified = page.stat().st_mtime
-    except OSError:
+    body, modified = _html_with_menu(page, environ, cfg)
+    if body is None:
         return _text(
             start_response,
             "500 Internal Server Error",
             "The prototype page is not installed. Copy dist/deploy/index.html to %s."
             % page,
         )
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        text = None
-    body = _with_user_menu(text, environ, cfg).encode("utf-8") if text is not None else raw
+    return _response(
+        start_response,
+        "200 OK",
+        body,
+        "text/html; charset=utf-8",
+        [
+            ("Cache-Control", "no-store"),
+            ("Last-Modified", formatdate(modified, usegmt=True)),
+        ],
+    )
+
+
+def _serve_doc(start_response, cfg, environ, name):
+    """A page that sits beside the prototype page: the guide, the digests."""
+    body, modified = _html_with_menu(Path(cfg["page"]).parent / name, environ, cfg)
+    if body is None:
+        return _text(start_response, "404 Not Found", "Not found.")
     return _response(
         start_response,
         "200 OK",
@@ -1358,7 +1389,7 @@ def _dispatch(environ, start_response):
     if not authenticated:
         if path.startswith("/data/") or path == "/version":
             return _text(start_response, "401 Unauthorized", "Sign in first.")
-        if path in ("/", "/index.html", "/apitest", "/apitest/", "/settings", "/settings/"):
+        if path in ("/", "/index.html", "/apitest", "/apitest/", "/settings", "/settings/") or path.lstrip("/") in DOC_PAGES:
             # next must include SCRIPT_NAME (/program.py) or the login's
             # safe-next check will reject it.
             script = _script(environ)
@@ -1371,6 +1402,9 @@ def _dispatch(environ, start_response):
 
     if path in ("/", "/index.html"):
         return _handle_root(environ, start_response, cfg)
+
+    if path.lstrip("/") in DOC_PAGES:
+        return _serve_doc(start_response, cfg, environ, path.lstrip("/"))
 
     if path == "/logout":
         return _handle_logout(environ, start_response, cfg)

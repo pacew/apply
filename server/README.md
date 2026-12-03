@@ -26,6 +26,8 @@ The JSON contract for Lynn's AI is in [`API.md`](API.md).
 | URL | What |
 | --- | --- |
 | `/program.py/` | the built prototype page, with no embedded data |
+| `/program.py/user-guide.html` | the track chair guide, built with the page |
+| `/program.py/digests.html` | the weekly digests, when the build made them |
 | `/program.py/login` | the email sign-in form; `?token=` completes a link |
 | `/program.py/api/v1/login` | password → session (development fallback only) |
 | `/program.py/api/v1/me` | email, level, CSRF token and selected workspace |
@@ -309,8 +311,8 @@ curl -sS -X POST -H 'Content-Type: application/json' \
 and sends the returned token as `X-Neffa-Token` (or `Authorization: Bearer`).
 CORS is allowed only for the configured origins.  `GET /api/v1/me` returns
 `{"email","level","csrf","year","apply","schedule","expiresAt"}`; `level` is
-one of the page's Working-as ids (`A`, `T`, `P`, `R`, `J`, `F`, `M`, `FC`,
-`FAM`) or `admin`.  Login does not choose a workspace; call
+one of the page's Working-as ids (`A`, `T`, `P`, `R`, `J`, `F`, `M`, `AD`,
+`FC`, `FAM`) or `admin`.  Login does not choose a workspace; call
 `PUT /api/v1/settings` or use `http://ai:18411/program.py/settings`.
 
 ## Tests
@@ -352,8 +354,9 @@ the owner but not by the group and the world.  The DSH file tools create mode
   out of any repository.
 - Accounts are per email in `p_users`, one role each.  The roles are the
   page's own "Working as" values (`A` Program Chair, `T P R J F M` the track
-  chairs, `FC` and `FAM` read-only), plus `admin`.  `admin` and `A` both reach
-  `/program.py/admin/users`, where each row has a role picker; a role change
+  chairs, `AD` the All Dance chair, `FC` and `FAM` read-only), plus `admin`.
+  `admin` and `A` both reach `/program.py/admin/users`, where each row has a
+  role picker; a role change
   signs that person out of every browser.  The retired `user` level is still
   accepted on an old row so a sign-in cannot break.  The shared committee
   password is the interim way in (`password_login`, default on); it signs in as

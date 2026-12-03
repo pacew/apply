@@ -84,12 +84,9 @@ one is not tied to the summer; do it when there is a quiet hour.
       on production on 2026-12-02: `program@neffa.org` is now `A` and
       `anonymous` is `FC`.)
 - [ ] The page's own "Working as" dropdown is not yet tied to the login role.
-      The role ids match (`A`, `T`, `P`, `R`, `J`, `F`, `M`, `FC`, `FAM`), so
-      the page can preselect the session's role and stop offering the others
-      once the write path lands.
-- [ ] The page adds the `AD` (All Dance chair) role in v0.2.0; the login roles
-      do not have it yet.  Add it to `ROLES`, the authorized-email picker and
-      the docs so the two lists agree again.
+      The role ids match (`A`, `T`, `P`, `R`, `J`, `F`, `M`, `AD`, `FC`,
+      `FAM`), so the page can preselect the session's role and stop offering
+      the others once the write path lands.
 - [ ] Nothing stops a Program Chair or admin from removing the last admin row
       or demoting themselves; `p_users` is recoverable from the dump.
 - [ ] After adding any file under `server/` (or anywhere in this repo), run

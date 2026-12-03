@@ -57,7 +57,7 @@ class RoleTests(unittest.TestCase):
         # roleOptionsHtml in the page: A, then one id per track, then FC, FAM.
         self.assertEqual(
             [level for level, _label in auth_store.ROLES],
-            ["A", "T", "P", "R", "J", "F", "M", "FC", "FAM", "admin"],
+            ["A", "T", "P", "R", "J", "F", "M", "AD", "FC", "FAM", "admin"],
         )
 
     def test_every_offered_level_is_valid(self):
