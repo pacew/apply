@@ -29,7 +29,7 @@ The JSON contract for Lynn's AI is in [`API.md`](API.md).
 | `/program.py/login` | the email sign-in form; `?token=` completes a link |
 | `/program.py/api/v1/login` | password → session (development fallback only) |
 | `/program.py/api/v1/me` | email, level, CSRF token and selected workspace |
-| `/program.py/admin/users` | add, change and remove users (admin only) |
+| `/program.py/admin/users` | add, change and remove users (admin or Program Chair) |
 | `/program.py/settings` | festival year and test/production choice |
 | `/program.py/api/v1/settings` | JSON version of the same |
 | `/program.py/apitest` | developer API console (login required) |
@@ -55,9 +55,9 @@ Accounts live in the apply database, not in `config.json`.  The schema is in
 mysql apply-pace < server/auth_schema.sql
 ```
 
-It creates `p_users`, `p_login_tokens` and `p_sessions`, and seeds two admins
-(`program@neffa.org` and `pace.willisson@gmail.com`) and the shared non-admin
-account `anonymous`.
+It creates `p_users`, `p_login_tokens` and `p_sessions`, and seeds Lynn's
+Program Chair account (`program@neffa.org`), the admin account
+(`pace.willisson@gmail.com`) and the shared read-only account `anonymous`.
 
 Sign-in is by email: `/program.py/login` shows an email box, the link goes out
 through the same SMTP credentials as the PHP mailer (`vars.smtp_cred`), and the
@@ -70,7 +70,7 @@ Config keys (all optional; defaults shown):
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `password_login` | `true` | the interim shared committee password (signs in as `anonymous`, non-admin) |
+| `password_login` | `true` | the interim shared committee password (signs in as `anonymous`, read-only) |
 | `session_days` | `30` | how long a browser stays signed in |
 | `mail_delivery` | `"smtp"` | `"log"` writes the link to the server log instead |
 | `smtp_host` | `email-smtp.us-east-1.amazonaws.com` | the PHP mailer's host |
@@ -85,10 +85,10 @@ Apache's error log.
 
 The shared committee password is back for the transition.  It is on by default
 (`password_login`), the login page shows it under the email form, and it signs
-in as the `anonymous` account with level `user`; admin functions need an email
-account.  The form is also at `/login?password=1`, and the JSON API at
-`POST /api/v1/login`, using the two password hashes in `config.json`.  Set
-`password_login` to false once every chair has an email account.
+in as the `anonymous` account at the read-only `FC` level; the authorized-email
+page needs an email account.  The form is also at `/login?password=1`, and the
+JSON API at `POST /api/v1/login`, using the two password hashes in `config.json`.
+Set `password_login` to false once every chair has an email account.
 
 The served page carries a small account menu in the top-right corner (a
 head-and-shoulders icon).  Its Logout ends only this program session; the PHP
@@ -307,9 +307,11 @@ curl -sS -X POST -H 'Content-Type: application/json' \
 ```
 
 and sends the returned token as `X-Neffa-Token` (or `Authorization: Bearer`).
-CORS is allowed only for the configured origins.  `GET /api/v1/me` should return
-`{"name":"Program Chair","role":"program_chair",...}`.  Login does not choose a
-workspace; call `PUT /api/v1/settings` or use `http://ai:18411/program.py/settings`.
+CORS is allowed only for the configured origins.  `GET /api/v1/me` returns
+`{"email","level","csrf","year","apply","schedule","expiresAt"}`; `level` is
+one of the page's Working-as ids (`A`, `T`, `P`, `R`, `J`, `F`, `M`, `FC`,
+`FAM`) or `admin`.  Login does not choose a workspace; call
+`PUT /api/v1/settings` or use `http://ai:18411/program.py/settings`.
 
 ## Tests
 
@@ -348,10 +350,15 @@ the owner but not by the group and the world.  The DSH file tools create mode
   reduced to the word `rejected`; the loader only needs to know the flag.
 - The cache holds names and notes.  Keep `~/program/` out of the web root and
   out of any repository.
-- Accounts are per email in `p_users`, with levels `admin` and `user`.  The
-  shared committee password is the interim way in (`password_login`, default
-  on); it signs in as `anonymous` at level `user`, so it cannot reach the admin
-  page.  Turn it off when the accounts are in use.  Per-track permissions are
+- Accounts are per email in `p_users`, one role each.  The roles are the
+  page's own "Working as" values (`A` Program Chair, `T P R J F M` the track
+  chairs, `FC` and `FAM` read-only), plus `admin`.  `admin` and `A` both reach
+  `/program.py/admin/users`, where each row has a role picker; a role change
+  signs that person out of every browser.  The retired `user` level is still
+  accepted on an old row so a sign-in cannot break.  The shared committee
+  password is the interim way in (`password_login`, default on); it signs in as
+  `anonymous` at level `FC`, so it cannot reach the authorized-email page.  Turn
+  it off when the accounts are in use.  Per-track enforcement in the page is
   later work.
 
 ## Current limitations
@@ -360,8 +367,10 @@ the owner but not by the group and the world.  The DSH file tools create mode
   There is no server workspace, event store, shared version, override or
   workflow state yet.
 - Two password slots and one superuser role are still in `config.json` for the
-  development fallback; the normal sign-in is a per-email account.  Track
-  permissions and the user icon are later.
+  development fallback; the normal sign-in is a per-email account.  The role is
+  recorded per account and shown on the authorized-email page, but the page's
+  Working-as dropdown does not read it yet, so a track chair can still switch
+  the dropdown to another track.
 - Test applications are not implemented.
 - The 2027 grid file is a manual export; 2026 history is bundled.
 - The page does not poll `/version` yet; reload to see new applications.

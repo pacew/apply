@@ -6,7 +6,7 @@
 
 create table if not exists p_users (
   email         varchar(255) not null primary key,
-  access_level  varchar(16)  not null default 'user',
+  access_level  varchar(16)  not null default 'FC',
   last_activity timestamp    null,
   created       timestamp    not null default current_timestamp
 ) engine=InnoDB default charset=utf8mb3;
@@ -39,7 +39,19 @@ create table if not exists p_sessions (
 
 -- The shared committee password signs in as this non-admin placeholder account
 -- while the email accounts are introduced.  See legacy_email in settings.py.
+--
+-- The access levels are the page's own "Working as" identifiers (see ROLES in
+-- auth_store.py): A is the Program Chair, T/P/R/J/F/M are the track chairs, FC
+-- and FAM are read-only.  program@neffa.org belongs to Lynn, the Program Chair.
 insert ignore into p_users (email, access_level)
-values ('program@neffa.org', 'admin'),
+values ('program@neffa.org', 'A'),
        ('pace.willisson@gmail.com', 'admin'),
-       ('anonymous', 'user');
+       ('anonymous', 'FC');
+
+-- A database seeded before the chair levels holds 'admin' and 'user' in these
+-- two rows.  Move them once.  The guards make a second run a no-op and leave a
+-- deliberate later change alone.
+update p_users set access_level = 'A'
+  where email = 'program@neffa.org' and access_level = 'admin';
+update p_users set access_level = 'FC'
+  where email = 'anonymous' and access_level = 'user';

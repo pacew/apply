@@ -6,7 +6,7 @@ Routes (the trampoline is at /program.py, so SCRIPT_NAME is /program.py):
     /login                  email form; POST sends a sign-in link
     /login?token=...        the link; it starts a session
     /logout                 end this browser's session
-    /admin/users            add and remove users (admin only)
+    /admin/users            add, change and remove users (admin or Program Chair)
     /settings               year and test/production choice
     /apitest                developer API console
     /api/v1/login           password -> session (development fallback)
@@ -767,6 +767,32 @@ def _handle_api_me(environ, start_response, cfg):
 
 # -------------------------------------------------------------------- admin
 
+def _role_options(current=None, *, placeholder=False) -> str:
+    """The role picker: the page's Working-as roles, then admin.
+
+    A row whose level is the retired "user" keeps a selected option of its own,
+    so the table never claims a role the database does not hold.
+    """
+    e = html.escape
+    options = []
+    if placeholder:
+        options.append("<option value='' selected disabled>Choose a role</option>")
+    known = False
+    for level, label in auth_store.ROLES:
+        selected = " selected" if level == current else ""
+        known = known or level == current
+        options.append(
+            "<option value='%s'%s>%s &middot; %s</option>"
+            % (e(level), selected, e(level), e(label))
+        )
+    if current and not known:
+        options.append(
+            "<option value='%s' selected>%s &middot; %s</option>"
+            % (e(current), e(current), e(auth_store.role_label(current)))
+        )
+    return "".join(options)
+
+
 def _admin_page(
     environ, start_response, cfg, session, users, *, error="", status="200 OK"
 ):
@@ -776,60 +802,71 @@ def _admin_page(
     csrf = e(session["csrf"])
     rows = []
     for user in users:
+        email = e(user["email"])
         rows.append(
-            "<tr><td>%s</td><td>%s</td><td>%s</td><td>"
+            "<tr><td>%s</td><td><code>%s</code> %s</td><td>%s</td><td>"
             "<form method='post' action='%sadmin/users'>"
             "<input type='hidden' name='csrf' value='%s'>"
-            "<input type='hidden' name='action' value='remove'>"
             "<input type='hidden' name='email' value='%s'>"
-            "<button type='submit'>Remove</button></form></td></tr>"
+            "<select name='level' aria-label='Role for %s'>%s</select>"
+            "<button type='submit' name='action' value='save'>Save</button>"
+            "<button type='submit' name='action' value='remove'"
+            " class='remove'>Remove</button></form></td></tr>"
             % (
-                e(user["email"]),
+                email,
                 e(user["level"]),
+                e(auth_store.role_label(user["level"])),
                 e(user["last_activity"] or ""),
                 base,
                 csrf,
-                e(user["email"]),
+                email,
+                email,
+                _role_options(user["level"]),
             )
         )
     error_html = "<p class='error' role='alert'>%s</p>" % e(error) if error else ""
     page = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Program users</title>
+<title>Authorized emails</title>
 <style>
 body { margin: 0; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
        background: #f4f1ea; color: #1d1d1b; }
-main { max-width: 46rem; margin: 4vh auto; padding: 2rem; background: #fff;
+main { max-width: 52rem; margin: 4vh auto; padding: 2rem; background: #fff;
        border: 1px solid #d8d2c4; border-radius: 8px; }
 table { border-collapse: collapse; width: 100%%; margin: 1rem 0; }
-th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #e3ded2; }
+th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #e3ded2;
+       vertical-align: middle; }
 th { background: #f7f5f0; }
+td form { display: flex; gap: .4rem; align-items: center; }
+code { font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; background: #f1eee6;
+       padding: 0 .25rem; border-radius: 3px; }
 input[type=email] { padding: .5rem; font-size: 1rem; border: 1px solid #b9b2a2;
        border-radius: 6px; width: 20rem; }
+select { padding: .4rem; font-size: .95rem; border: 1px solid #b9b2a2;
+       border-radius: 6px; background: #fff; max-width: 18rem; }
 button { padding: .45rem .8rem; font-size: .95rem; font-weight: 600; color: #fff;
        background: #33546b; border: 0; border-radius: 6px; cursor: pointer; }
+button.remove { background: #8a1f11; }
 .error { color: #8a1f11; background: #fbe9e6; border: 1px solid #e2b4ad;
        padding: .5rem .7rem; border-radius: 6px; }
 .mut { color: #6b665c; font-size: .9rem; }
 </style></head><body><main>
-<h1>Program users</h1>
+<h1>Authorized emails</h1>
 <p class="mut">Signed in as %s. <a href="%slogout">Sign out</a> &middot;
 <a href="%s">Back to the page</a></p>
 %s
-<table><thead><tr><th>Email</th><th>Level</th><th>Last activity</th><th></th></tr></thead>
+<table><thead><tr><th>Email</th><th>Role</th><th>Last activity</th>
+<th>Change role</th></tr></thead>
 <tbody>
 %s
 </tbody></table>
-<h2>Add or change a user</h2>
+<h2>Add an email</h2>
 <form method="post" action="%sadmin/users">
   <input type="hidden" name="csrf" value="%s">
   <p><label>Email <input type="email" name="email" required></label></p>
-  <p><label>Level <select name="level">
-    <option value="user">user</option>
-    <option value="admin">admin</option>
-  </select></label></p>
-  <button type="submit">Save</button>
+  <p><label>Role <select name="level" required>%s</select></label></p>
+  <button type="submit" name="action" value="add">Save</button>
 </form>
 </main></body></html>""" % (
         e(session["email"]),
@@ -839,6 +876,7 @@ button { padding: .45rem .8rem; font-size: .95rem; font-weight: 600; color: #fff
         "\n".join(rows),
         base,
         csrf,
+        _role_options(placeholder=True),
     )
     return _html(start_response, status, page)
 
@@ -854,18 +892,22 @@ def _admin_error(environ, start_response, cfg, session, message, status="400 Bad
 
 
 def _handle_admin_users(environ, start_response, cfg, method):
-    """Admin only: list the users, add or change one, remove one."""
+    """The Program Chair and admin: list the users, change a role, remove one."""
     session = _current_session(environ, cfg)
     if not session:
         return _redirect(start_response, _base_path(environ) + "login")
-    if session["level"] != "admin":
-        return _text(start_response, "403 Forbidden", "Only an admin can manage users.")
+    if not auth_store.may_admin(session["level"]):
+        return _text(
+            start_response,
+            "403 Forbidden",
+            "Only an admin or the Program Chair can manage users.",
+        )
 
     if method == "POST":
         form = _read_form(environ)
         email = auth_store.normalize_email(form.get("email"))
         action = form.get("action", "add")
-        level = form.get("level", "user")
+        level = form.get("level", "")
         if action == "remove":
             try:
                 _store(cfg).delete_user(email)
@@ -877,10 +919,10 @@ def _handle_admin_users(environ, start_response, cfg, method):
                 )
             live_data.log("user removed")
             return _redirect(start_response, _base_path(environ) + "admin/users")
-        if not auth.valid_email(email) or not auth_store.valid_level(level):
+        if not auth.valid_email(email) or not auth_store.assignable(level):
             return _admin_error(
                 environ, start_response, cfg, session,
-                "Enter a valid email address and level.",
+                "Enter a valid email address and choose a role.",
             )
         try:
             before = _store(cfg).get_user(email)
@@ -1029,7 +1071,7 @@ USER_MENU_SNIPPET = """<style>
     </svg>
   </button>
   <div id="neffa-user-menu" role="menu" aria-label="Account">
-    <a role="menuitem" href="__LOGOUT__">Logout</a>
+    __ADMIN__<a role="menuitem" href="__LOGOUT__">Logout</a>
   </div>
 </div>
 <script>
@@ -1057,7 +1099,13 @@ USER_MENU_SNIPPET = """<style>
 def _with_user_menu(text, environ, cfg):
     """Put the account icon just before </body> in the served page."""
     session = _current_session(environ, cfg) or {}
-    snippet = USER_MENU_SNIPPET.replace(
+    admin_link = ""
+    if auth_store.may_admin(session.get("level")):
+        admin_link = (
+            '<a role="menuitem" href="%s">Authorized emails</a>\n    '
+            % html.escape(_base_path(environ) + "admin/users")
+        )
+    snippet = USER_MENU_SNIPPET.replace("__ADMIN__", admin_link).replace(
         "__LOGOUT__", html.escape(_base_path(environ) + "logout")
     ).replace("__EMAIL__", html.escape(str(session.get("email") or "")))
     lower = text.lower()

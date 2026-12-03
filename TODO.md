@@ -74,9 +74,20 @@ one is not tied to the summer; do it when there is a quiet hour.
 - [ ] When every chair has an email account in `p_users`, set
       `password_login: false` in the program `config.json` so the shared
       password no longer signs in.  The `anonymous` row can stay or be removed.
-- [ ] The shared password signs in as `anonymous` at level `user`, so it cannot
-      reach `/program.py/admin/users`; confirm that is enough for the pilot,
-      then retire it.
+- [ ] The shared password signs in as `anonymous` at the read-only `FC` level,
+      so it cannot reach `/program.py/admin/users`; confirm that is enough for
+      the pilot, then retire it.
+- [ ] Production still has `program@neffa.org` at level `admin` and `anonymous`
+      at the retired `user`.  After pulling the chair-role code, run
+      `mysql <db> < server/auth_schema.sql` there (the two guarded `update`
+      statements at the end are the migration).  Run it after the code, not
+      before: the old code refuses to start a session at level `A`.
+- [ ] The page's own "Working as" dropdown is not yet tied to the login role.
+      The role ids match (`A`, `T`, `P`, `R`, `J`, `F`, `M`, `FC`, `FAM`), so
+      the page can preselect the session's role and stop offering the others
+      once the write path lands.
+- [ ] Nothing stops a Program Chair or admin from removing the last admin row
+      or demoting themselves; `p_users` is recoverable from the dump.
 - [ ] After adding any file under `server/` (or anywhere in this repo), run
       `python3 -m pytest tests/test_file_permissions.py`; the DSH tools create
       mode 600, which Apache (`www-data`) cannot read.

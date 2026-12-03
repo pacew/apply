@@ -16,7 +16,12 @@ optional.  CORS allows the origins in `allowed_origins` in the runtime
 Accounts live in the apply database (`p_users`; see `README.md` and
 `auth_schema.sql`).  The normal sign-in is an email link.  The shared committee
 password is the interim way in (`password_login`, on by default); it signs in as
-the non-admin `anonymous` account.
+the read-only `anonymous` account.
+
+Each account has one role.  The roles are the page's own "Working as" values
+(`A` Program Chair, `T P R J F M` the track chairs, `FC` and `FAM` read-only),
+plus `admin`.  `admin` and `A` may both edit the account list; nothing else in
+the API differs between them yet.  A role is the string in `level`.
 
 ```
 POST /program.py/login              email=... (form)
@@ -38,13 +43,14 @@ Content-Type: application/json
 {"password": "..."}
 
 200 {"token": "<session id>", "csrf": "…",
-     "user": {"email": "anonymous", "level": "user"},
+     "user": {"email": "anonymous", "level": "FC"},
      "expiresIn": 2592000}
 401 {"error": "invalid_password"}
 403 {"error": "password_login_disabled"}
 ```
 
-The password signs in as `anonymous`; admin functions need an email account.
+The password signs in as `anonymous` at the read-only `FC` level; the
+authorized-email page needs an email account.
 
 Login does **not** set the festival year or test/production choice.  That is
 under `/settings`.
@@ -62,7 +68,7 @@ The production page uses the HttpOnly cookie instead and needs no header.
 
 ```
 GET /api/v1/me
-200 {"email": "chair@example.org", "level": "user", "csrf": "…",
+200 {"email": "chair@example.org", "level": "T", "csrf": "…",
      "year": 2027, "apply": "production", "schedule": "production",
      "expiresAt": 1790000000}
 401 {"error": "not_signed_in"}
@@ -107,7 +113,7 @@ the development frontend.  Login never touches it.
 | POST | `/api/v1/login` | password → session (development fallback only) |
 | POST | `/api/v1/logout` | end this browser's session |
 | GET | `/api/v1/me` | email, level, CSRF token, selected year/environments |
-| GET/POST | `/program.py/admin/users` | add, change, remove users (admin only) |
+| GET/POST | `/program.py/admin/users` | add, change, remove users (admin or `A`) |
 | GET | `/api/v1/settings` | current workspace choices |
 | PUT | `/api/v1/settings` | change year/apply/schedule (needs CSRF) |
 | GET | `/program.py/settings` | HTML settings form (needs CSRF to save) |

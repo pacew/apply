@@ -354,7 +354,7 @@ def email_login_page(
         password_link_html = (
             "<hr>"
             "<h2>Committee password</h2>"
-            '<p class="hint">Signs in as %s (non-admin).</p>' % who
+            '<p class="hint">Signs in as %s (read-only, no role).</p>' % who
             + '<form method="post" action="%s/login">' % e(script)
             + '<input type="hidden" name="next" value="%s">' % e(next_path)
             + '<label for="shared-password">Password</label>'

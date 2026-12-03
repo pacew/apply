@@ -25,7 +25,35 @@ import live_data
 SESSION_SECONDS = 30 * 24 * 3600     # a signed-in browser lasts 30 days
 LOGIN_LINK_SECONDS = 15 * 60         # a sign-in link lasts 15 minutes
 LOGIN_LINK_COOLDOWN = 60             # one link per address per minute
-LEVELS = ("admin", "user")
+
+# Access levels.  The identifiers are the page's own "Working as" values
+# (roleOptionsHtml in src/view/toolbar-lists.js), so a sign-in role means the
+# same thing as a Working-as role:
+#
+#   A     Program Chair (all tracks)
+#   T P R J F M   the six track chairs
+#   FC    All Tracks (read-only)
+#   FAM   Family chair (read-only, all tracks)
+#
+# "admin" is the system role that also edits this list.  "user" is the retired
+# placeholder level of the shared committee password: it is accepted on an old
+# row so a sign-in cannot break, but it is never offered.
+ROLES = (
+    ("A", "Program Chair (all tracks)"),
+    ("T", "Contra & square chair"),
+    ("P", "Couple dance chair"),
+    ("R", "International & more chair"),
+    ("J", "Ritual dance chair"),
+    ("F", "Dance performance chair"),
+    ("M", "Folk music & song chair"),
+    ("FC", "All Tracks (read-only)"),
+    ("FAM", "Family chair (read-only, all tracks)"),
+    ("admin", "full access, edits this list"),
+)
+LEVELS = tuple(level for level, _label in ROLES) + ("user",)
+ADMIN_LEVELS = ("admin", "A")        # both edit p_users
+
+_LEVEL_ERROR = "access level must be one of " + ", ".join(LEVELS)
 
 
 class StoreError(RuntimeError):
@@ -38,6 +66,26 @@ def normalize_email(value) -> str:
 
 def valid_level(value) -> bool:
     return value in LEVELS
+
+
+def may_admin(level) -> bool:
+    """The Program Chair and admin keep the same rights over p_users."""
+    return level in ADMIN_LEVELS
+
+
+def assignable(level) -> bool:
+    """A level the admin page offers.  The retired "user" is not one."""
+    return any(level_id == level for level_id, _label in ROLES)
+
+
+def role_label(level) -> str:
+    """The page's wording for an access level, for the admin page."""
+    for level_id, label in ROLES:
+        if level_id == level:
+            return label
+    if level == "user":
+        return "retired shared-password level"
+    return str(level)
 
 
 def sql_text(value) -> str:
@@ -72,7 +120,7 @@ class MemoryStore:
         if not email:
             raise ValueError("email must not be empty")
         if not valid_level(level):
-            raise ValueError("access level must be admin or user")
+            raise ValueError(_LEVEL_ERROR)
         row = self.users.get(email)
         if row is None:
             self.users[email] = _user(email, level, "")
@@ -129,7 +177,7 @@ class MemoryStore:
     def create_session(self, email, level, now=None, ttl=SESSION_SECONDS):
         email = normalize_email(email)
         if not valid_level(level):
-            raise ValueError("access level must be admin or user")
+            raise ValueError(_LEVEL_ERROR)
         now = time.time() if now is None else now
         token = auth.new_token()
         csrf = auth.new_token()
@@ -202,7 +250,7 @@ class MySQLStore:
         if not email:
             raise ValueError("email must not be empty")
         if not valid_level(level):
-            raise ValueError("access level must be admin or user")
+            raise ValueError(_LEVEL_ERROR)
         self._rows(
             "insert into p_users (email, access_level) values (%s, '%s') "
             "on duplicate key update access_level = '%s'"
@@ -276,7 +324,7 @@ class MySQLStore:
     def create_session(self, email, level, now=None, ttl=SESSION_SECONDS):
         email = normalize_email(email)
         if not valid_level(level):
-            raise ValueError("access level must be admin or user")
+            raise ValueError(_LEVEL_ERROR)
         now = time.time() if now is None else now
         token = auth.new_token()
         csrf = auth.new_token()

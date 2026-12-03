@@ -168,7 +168,7 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
 
     # D2: email sign-in is the normal route.  The shared committee password is
     # the interim way in while the accounts are introduced: it signs in as the
-    # non-admin anonymous account (legacy_email), and it is turned off once
+    # read-only anonymous account (legacy_email), and it is turned off once
     # everyone has an email account.
     cfg["password_login"] = bool(
         cfg.get("password_login", DEFAULTS["password_login"])

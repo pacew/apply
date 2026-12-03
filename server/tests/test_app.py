@@ -56,8 +56,12 @@ class AppTests(unittest.TestCase):
                 stream,
             )
         app.STORE = auth_store.MemoryStore()
-        app.STORE.put_user("program@neffa.org", "admin")
-        # The shared committee password signs in as this non-admin account.
+        # The real table after auth_schema.sql: Lynn is the Program Chair and
+        # Pace is admin, so both reach the authorized-email page.
+        app.STORE.put_user("program@neffa.org", "A")
+        app.STORE.put_user("pace.willisson@gmail.com", "admin")
+        # The shared committee password signs in as this read-only account at
+        # the retired level, so an unmigrated row still has a test.
         app.STORE.put_user("anonymous", "user")
         _status, _headers, self.cookie = self.login()
         _status, _headers, body = self.call("GET", "/api/v1/me", cookie=self.cookie)
@@ -145,7 +149,12 @@ class AppTests(unittest.TestCase):
 
     def admin_session(self):
         """A fresh admin session and its CSRF token, for the admin page."""
-        session = app.STORE.create_session("program@neffa.org", "admin")
+        session = app.STORE.create_session("pace.willisson@gmail.com", "admin")
+        return "neffa_program=" + session["token"], session["csrf"]
+
+    def chair_session(self, level="A", email="program@neffa.org"):
+        """A session at a Working-as level (A, T, P, ...), as the page defines."""
+        session = app.STORE.create_session(email, level)
         return "neffa_program=" + session["token"], session["csrf"]
 
     # -------------------------------------------------------------------- tests
@@ -209,6 +218,42 @@ class AppTests(unittest.TestCase):
         self.assertIn('href="/program.py/logout"', text)
         self.assertIn("Logout", text)
         self.assertIn('title="anonymous"', text)
+        self.assertNotIn("Authorized emails", text)
+        self.assertNotIn("/program.py/admin/users", text)
+
+    def test_page_has_the_admin_link_for_an_admin(self):
+        cookie, _ = self.admin_session()
+        status, _, body = self.call(cookie=cookie)
+        self.assertEqual(status, "200 OK")
+        text = body.decode("utf-8")
+        self.assertIn('href="/program.py/admin/users"', text)
+        self.assertIn("Authorized emails", text)
+        self.assertIn("Logout", text)
+
+    def test_admin_link_is_inside_the_account_menu(self):
+        cookie, _ = self.admin_session()
+        _, _, body = self.call(cookie=cookie)
+        text = body.decode("utf-8")
+        menu = text[text.index('id="neffa-user"'):]
+        menu = menu[: menu.index("</div>")]
+        self.assertIn("/program.py/admin/users", menu)
+        self.assertIn("/program.py/logout", menu)
+
+    def test_page_has_the_admin_link_for_the_program_chair(self):
+        # Lynn's role is "A", not "admin"; the rights are the same.
+        cookie, _ = self.chair_session("A")
+        status, _, body = self.call(cookie=cookie)
+        self.assertEqual(status, "200 OK")
+        text = body.decode("utf-8")
+        self.assertIn('href="/program.py/admin/users"', text)
+        self.assertIn("Authorized emails", text)
+
+    def test_page_has_no_admin_link_for_a_track_chair(self):
+        cookie, _ = self.chair_session("T", "contra@example.org")
+        _, _, body = self.call(cookie=cookie)
+        text = body.decode("utf-8")
+        self.assertNotIn("/program.py/admin/users", text)
+        self.assertIn("Logout", text)
 
     def test_logout_clears_cookie(self):
         status, headers, _ = self.call(path="/logout", cookie=self.cookie)
@@ -774,18 +819,20 @@ class AppTests(unittest.TestCase):
         status, _, body = self.call("GET", "/admin/users", cookie=cookie)
         self.assertEqual(status, "200 OK")
         self.assertIn(b"program@neffa.org", body)
+        self.assertIn(b"<h1>Authorized emails</h1>", body)
+        self.assertIn(b"<title>Authorized emails</title>", body)
         status, _, _ = self.call(
             "POST",
             "/admin/users",
-            form={"email": "new@example.org", "level": "user"},
+            form={"email": "new@example.org", "level": "T"},
             cookie=cookie,
             csrf=csrf,
         )
         self.assertEqual(status, "302 Found")
-        self.assertEqual(app.STORE.get_user("new@example.org")["level"], "user")
+        self.assertEqual(app.STORE.get_user("new@example.org")["level"], "T")
 
     def test_admin_page_removes_a_user(self):
-        app.STORE.put_user("gone@example.org", "user")
+        app.STORE.put_user("gone@example.org", "T")
         cookie, csrf = self.admin_session()
         status, _, _ = self.call(
             "POST",
@@ -798,11 +845,85 @@ class AppTests(unittest.TestCase):
         self.assertIsNone(app.STORE.get_user("gone@example.org"))
 
     def test_admin_page_needs_admin(self):
-        app.STORE.put_user("chair@example.org", "user")
-        session = app.STORE.create_session("chair@example.org", "user")
-        cookie = "neffa_program=" + session["token"]
+        app.STORE.put_user("chair@example.org", "T")
+        cookie, _ = self.chair_session("T", "chair@example.org")
         status, _, _ = self.call("GET", "/admin/users", cookie=cookie)
         self.assertEqual(status, "403 Forbidden")
+
+    def test_program_chair_has_the_same_rights_as_admin(self):
+        cookie, csrf = self.chair_session("A")
+        status, _, body = self.call("GET", "/admin/users", cookie=cookie)
+        self.assertEqual(status, "200 OK")
+        self.assertIn(b"program@neffa.org", body)
+        status, _, _ = self.call(
+            "POST",
+            "/admin/users",
+            form={"email": "chair@example.org", "level": "P"},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertEqual(status, "302 Found")
+        self.assertEqual(app.STORE.get_user("chair@example.org")["level"], "P")
+
+    def test_admin_page_has_a_role_dropdown_on_every_row(self):
+        cookie, _ = self.admin_session()
+        _, _, body = self.call("GET", "/admin/users", cookie=cookie)
+        text = body.decode("utf-8")
+        # One select per user plus the add form's.
+        self.assertEqual(text.count("<select name='level'"), 3)
+        self.assertIn("<select name=\"level\" required>", text)
+        for level, _label in auth_store.ROLES:
+            self.assertIn("value='%s'" % level, text)
+        # Lynn's row starts on her own role, not on the first option.
+        self.assertIn("<option value='A' selected>", text)
+
+    def test_retired_user_level_is_shown_but_not_offered(self):
+        cookie, _ = self.admin_session()
+        _, _, body = self.call("GET", "/admin/users", cookie=cookie)
+        text = body.decode("utf-8")
+        self.assertIn("<option value='user' selected>", text)
+        self.assertIn("retired shared-password level", text)
+
+    def test_changing_a_role_is_saved(self):
+        app.STORE.put_user("chair@example.org", "T")
+        cookie, csrf = self.admin_session()
+        status, _, _ = self.call(
+            "POST",
+            "/admin/users",
+            form={"email": "chair@example.org", "level": "FAM", "action": "save"},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertEqual(status, "302 Found")
+        self.assertEqual(app.STORE.get_user("chair@example.org")["level"], "FAM")
+
+    def test_a_role_change_signs_that_user_out(self):
+        app.STORE.put_user("chair@example.org", "T")
+        old = app.STORE.create_session("chair@example.org", "T")
+        cookie, csrf = self.admin_session()
+        self.call(
+            "POST",
+            "/admin/users",
+            form={"email": "chair@example.org", "level": "FC", "action": "save"},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertIsNone(app.STORE.get_session(old["token"]))
+
+    def test_a_role_must_be_chosen(self):
+        cookie, csrf = self.admin_session()
+        for form in (
+            {"email": "new@example.org"},
+            {"email": "new@example.org", "level": ""},
+            {"email": "new@example.org", "level": "user"},
+            {"email": "new@example.org", "level": "root"},
+        ):
+            status, _, body = self.call(
+                "POST", "/admin/users", form=form, cookie=cookie, csrf=csrf
+            )
+            self.assertEqual(status, "400 Bad Request", form)
+            self.assertIn(b"choose a role", body)
+        self.assertIsNone(app.STORE.get_user("new@example.org"))
 
     def test_api_logout_ends_the_session(self):
         status, headers, _ = self.call(

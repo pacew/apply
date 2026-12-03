@@ -46,6 +46,47 @@ class TokenTests(unittest.TestCase):
         self.assertFalse(auth.valid_email("@b.c"))
 
 
+class RoleTests(unittest.TestCase):
+    """The levels are the page's Working-as identifiers, plus admin."""
+
+    def test_ids_match_the_working_as_dropdown(self):
+        # roleOptionsHtml in the page: A, then one id per track, then FC, FAM.
+        self.assertEqual(
+            [level for level, _label in auth_store.ROLES],
+            ["A", "T", "P", "R", "J", "F", "M", "FC", "FAM", "admin"],
+        )
+
+    def test_every_offered_level_is_valid(self):
+        for level, _label in auth_store.ROLES:
+            self.assertTrue(auth_store.valid_level(level))
+            self.assertTrue(auth_store.assignable(level))
+
+    def test_the_retired_level_is_valid_but_not_offered(self):
+        self.assertTrue(auth_store.valid_level("user"))
+        self.assertFalse(auth_store.assignable("user"))
+
+    def test_nothing_else_is_offered(self):
+        self.assertFalse(auth_store.assignable("root"))
+        self.assertFalse(auth_store.assignable(""))
+        self.assertFalse(auth_store.assignable(None))
+        self.assertFalse(auth_store.valid_level("root"))
+
+    def test_admin_and_program_chair_may_manage_users(self):
+        self.assertTrue(auth_store.may_admin("admin"))
+        self.assertTrue(auth_store.may_admin("A"))
+        for level in ("T", "P", "R", "J", "F", "M", "FC", "FAM", "user", "", None):
+            self.assertFalse(auth_store.may_admin(level), level)
+
+    def test_labels_are_never_empty(self):
+        for level, label in auth_store.ROLES:
+            self.assertEqual(auth_store.role_label(level), label)
+            self.assertTrue(label.strip())
+        self.assertEqual(
+            auth_store.role_label("user"), "retired shared-password level"
+        )
+        self.assertEqual(auth_store.role_label("root"), "root")
+
+
 class MemoryStoreTests(unittest.TestCase):
     def setUp(self):
         self.store = auth_store.MemoryStore()
@@ -132,6 +173,11 @@ class MySQLStoreTests(unittest.TestCase):
     def test_put_user_rejects_bad_level(self):
         with self.assertRaises(ValueError):
             self.store.put_user("a@b.c", "root")
+
+    def test_put_user_accepts_a_chair_level(self):
+        with mock.patch.object(live_data, "run_mysql", return_value=[]) as run:
+            self.store.put_user("a@b.c", "T")
+        self.assertIn("'T'", run.call_args[0][0])
 
     def test_put_user_sql(self):
         with mock.patch.object(live_data, "run_mysql", return_value=[]) as run:
