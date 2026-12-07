@@ -1,8 +1,8 @@
 # DRAFT: Program server API
 
 **DRAFT.** First written as a guess on 2026-11-21, rewritten on 2026-12-03 after
-the chair roles went live, and updated on 2026-12-06 with the decisions taken
-with Lynn.  Three kinds of statement remain, marked throughout:
+the chair roles went live, and updated twice on 2026-12-06: first with the
+decisions taken with Lynn, then after her AI's second note (`api-needs-2.md`).  Three kinds of statement remain, marked throughout:
 
 | Kind | Marked as | Trust it for |
 | --- | --- | --- |
@@ -18,7 +18,9 @@ drafts.
 
 **Decisions of 2026-12-06** (with Lynn, for the first write increment)
 
-1. The server assigns an event's id; the page adopts the id it gets back.
+1. The page sends a temporary id on create and the server maps it: the answer
+   carries both the new id and the temporary one, so the page rewrites its own
+   references once.
 2. Every event row carries a version; a save names the version it read and a
    stale save is refused with the current row in the answer.
 3. A write is refused for a missing session or a read-only role, and for
@@ -31,15 +33,26 @@ drafts.
    `config.json`; it checks no schedule rule.
 8. One audit row per write, and its row number is the change sequence.
 9. A person may hold several roles; `AD` is only ever added to a dance track
-   role, never alone.
-10. Each person has a main role, chosen on the authorized-email page, and the
-    page starts there.
+   role, never alone, and every chair role is held with `FC`, so the All Tracks
+   (read-only) view stays available (PLAT-03).
+10. Each person has a main role, chosen on the authorized-email page, and a
+    sign-in always starts there: the page stops restoring the last role.
 11. `A` and `admin` may work as any role; everyone else sees only their own.
 12. A write says which role it was made as; the server checks that role is one
     the person holds and records it.
 13. The first increment stores the whole saved grid object: events, tags,
     pairs, overrides, Not This Year marks and workflow state.
-14. Overrides, marks and the workflow state save one item at a time.
+14. Overrides, marks, the workflow state and the review list save one item at
+    a time, and tags and pairs save one row per item.
+15. A batch call writes several events at once, all or none, so a cut, the
+    Dance Performance lining-up or an Undo is one request.
+16. An event is never deleted because its application changed; it keeps its
+    row and the shared review list records that it is set aside.
+17. The track rule, the cut locks and the Program Chair-only stages stay in the
+    page for this increment; a direct write could get round them, and the audit
+    names whoever does.
+18. The cut waits for versions: until then the page disables it, so no cut's
+    snapshot is taken without the versions table.
 
 **Corrections from Lynn's AI** (her repo, `docs/correspondence/api-needs.md`,
 2026-12-06)
@@ -54,6 +67,22 @@ drafts.
   the `config.json` it already serves.
 - The page is a module script served from a web address (ADR-004), not a single
   self-contained file.
+
+**From the second note** (her repo, `docs/correspondence/api-needs-2.md`, the
+same evening)
+
+- The page saves whole objects after every change, so write-through needs a
+  page piece that diffs the grid before and after; that is the next page PR.
+- Several actions change many events at once (a cut, the Dance Performance
+  lining-up, Undo, Clear, Restore): hence the batch call, decision 15.
+- An event carries more than the draft had: `lk`, `l`, `fam`, `o` and `ap` are
+  carried unchanged, and `na` keeps the placeholder or block kind.
+- An override is keyed by the warning's key, an opaque string, with `evs`,
+  `by` and `acc` as roles and `cross`, `notified` and `pc` beside them.
+- The workflow is two rows: the stage with the flagged list, and the review
+  list, which changes on its own.
+- The role ids and the page's Working-as list already agree; only the list's
+  source changes.
 
 Base URL:
 
@@ -107,9 +136,9 @@ same thing:
 | id | Label | Usually held with | Rights |
 | --- | --- | --- | --- |
 | `A` | Program Chair (all tracks) | alone | the whole page, every role, and the account list |
-| `T` `P` `R` `J` `F` `M` | the six track chairs | one or more, `AD` optional | the page |
+| `T` `P` `R` `J` `F` `M` | the six track chairs | one or more, `FC` always, `AD` optional | the page |
 | `AD` | All Dance chair (owns Contra & square, Couple dance, International & more) | only with a dance track role | the page, all three dance tracks |
-| `FC` | All Tracks (read-only) | alone | the page, read-only |
+| `FC` | All Tracks (read-only) | every chair role | the page, read-only |
 | `FAM` | Family chair (read-only, all tracks) | alone | the page, read-only |
 | `admin` | system role, no Working-as view | alone | every role, and the account list |
 
@@ -117,9 +146,9 @@ same thing:
 the checkboxes and the store keeps whatever is chosen, with one rule it does
 enforce, that the main role is one of the roles held.
 
-So Diane, the Couple dance chair with the All Dance role, holds `{P, AD}`.  She
-starts as `P`, sees P's applications and events, and may switch to `AD` to work
-on all three dance tracks.
+So Diane, the Couple dance chair with the All Dance role, holds `{P, AD, FC}`.
+She starts as `P`, sees P's applications and events, and may switch to `AD` to
+work on all three dance tracks, or to `FC` to look at everything read-only.
 
 `p_users` is seeded with `program@neffa.org` (`A`), `pace.willisson@gmail.com`
 (`admin`) and the shared read-only account `anonymous` (`FC`).  The retired
@@ -175,7 +204,7 @@ POST /api/v1/logout
 
 ```
 GET /api/v1/me
-200 {"email": "diane@example.org", "level": "P", "roles": ["P", "AD"], "csrf": "…",
+200 {"email": "diane@example.org", "level": "P", "roles": ["P", "AD", "FC"], "csrf": "…",
      "year": 2027, "apply": "production", "schedule": "production",
      "expiresAt": 1790000000}
 401 {"error": "not_signed_in"}
@@ -233,8 +262,10 @@ the event's track; that stays in the page.
 - The list is the only restriction.  A locked role would add nothing: people
   cannot pick a role they do not hold, and `A` and `admin` are allowed every
   role on purpose.
-- The role a chair works as is page state, not session state: reloading returns
-  to the main role.  A later increment could remember it; nothing depends on it.
+- The role a chair works as is page state, not session state: a sign-in always
+  starts on the main role (decision 10).  The page stops restoring the last
+  role it remembered, and if it keeps one at all it must be a role the person
+  holds.
 
 ## Documents beside the page (implemented)
 
@@ -351,14 +382,15 @@ grid object except comments and view settings:
 | Events, placeholders, block rows | `neffa_grid_proto_v2.events` | one row each, with a version |
 | Overrides | `neffa_grid_proto_v2.ov` | one row each |
 | Not This Year marks | `neffa_grid_proto_v2.rej` | one row per evid |
-| Workflow state, flagged and review lists | `neffa_grid_proto_v2.gst`, `flagged`, `review` | one small object |
-| Tags | `neffa_tags_v1` | one shared object |
-| Pairs | `neffa_pairs_v1` | one shared object |
+| Workflow stage and flagged list | `neffa_grid_proto_v2.gst`, `flagged` | one row |
+| Review list | `neffa_grid_proto_v2.review` | one row, whole events |
+| Tags | `neffa_tags_v1` | one row per evid, plus the added names |
+| Pairs | `neffa_pairs_v1` | one row per pair |
 
 Not in this increment: comments (`neffa_comments_v1`), the priority marks
-(`p4-priority`), change requests, versions and view settings.  Those keep their
-own increments; the priority marks and the selection work come with the
-selection endpoints.
+(`p4-priority`), change requests, versions and view settings, and the cut that
+would need them (decision 18).  Each keeps its own increment; the priority marks
+and the selection work come with the selection endpoints.
 
 ### Loading
 
@@ -368,12 +400,14 @@ GET /api/v1/grid?year=2027&test=0
      "events": [{"id": 41, "day": "S", "hallId": "h-01", "start": 870,
                  "length": 60, "evids": ["T297b"], "kind": "event",
                  "note": "", "version": 3, "deleted": false}],
-     "overrides": [{"id": 9, "rule": "CC-01", "subject": {"ids": [41, 42]},
-                    "reason": "…", "state": "accepted", "by": "…", "version": 1}],
+     "overrides": [{"id": 9, "key": "04:12", "reason": "…", "by": "T",
+                    "acc": ["T"], "cross": true, "evs": [41, 42],
+                    "notified": ["P"], "pc": false, "version": 1}],
      "marks": {"T297b": true},
-     "workflow": {"state": "dance_wip", "flagged": [], "review": [], "version": 2},
-     "tags": {"added": [], "by": {"T297b": ["contra"]}, "version": 1},
-     "pairs": {"list": [["T297b", "T441b"]], "version": 1}}
+     "workflow": {"stage": 1, "stv": 4, "flagged": [], "version": 2},
+     "review": {"events": [], "version": 1},
+     "tags": {"added": ["late night"], "by": {"T297b": ["contra"]}},
+     "pairs": [{"a": "T297b", "b": "T441b"}]}
 ```
 
 The page loads this once when it opens.  It reloads to see another chair's
@@ -384,11 +418,20 @@ work; polling comes in a later increment and will use `seq`.
 ```json
 {"id": 41, "year": 2027, "test": 0,
  "day": "S", "hallId": "h-01", "start": 870, "length": 60,
- "evids": ["T297b"], "kind": "event", "note": "",
+ "evids": ["T297b"], "kind": "event", "na": null, "note": "",
+ "lk": null, "l": [], "fam": false, "o": null, "ap": {"T297b": 12668},
  "version": 3, "deleted": false,
  "updatedAt": "2026-12-06T20:11:00Z", "updatedBy": "chair@example.org",
  "updatedRole": "T"}
 ```
+
+Six fields are renamed from what the page stores (`d`, `h`, `s`, `u`, `v`,
+`nt` become `day`, `hallId`, `start`, `length`, `evids`, `note`, and `rev` is
+`version`).  The rest are carried unchanged, so the page's diff layer can send
+and take rows almost as it holds them: `na` keeps the placeholder or block kind
+(`ph`, `set`, `strike`, `jam`), `lk` is a cut's lock, `l` the linked evids,
+`fam` a Dance Family placeholder, `o` the order inside a block, and `ap` the
+application id of each evid.
 
 `start` is minutes after midnight; `kind` is `event`, `placeholder` or `block`.
 A hall is always its stable id (CFG-14); a placeholder or block row is an event
@@ -396,7 +439,8 @@ like any other, which is why the matching slot list is gone.
 
 | Method | Path | Body / headers | Answer |
 | --- | --- | --- | --- |
-| POST | `/api/v1/events` | the fields above without `id`, `version`, `deleted` | `201 {"id": 42, "version": 1}` |
+| POST | `/api/v1/events` | the fields above without `id`, `version`, `deleted`, with its temporary id | `201 {"id": 42, "tmpId": "tmp-7f3", "version": 1}` |
+| POST | `/api/v1/events/batch` | `{"ops": [{"op": "create"\|"patch"\|"delete", …}]}`, each with its `If-Match` | all or none, `200 {"rows": [...]}` |
 | PATCH | `/api/v1/events/{id}` | the fields to change, `If-Match: "3"` | `200 {"version": 4}` |
 | DELETE | `/api/v1/events/{id}` | `If-Match: "4"` | `204`, row kept with `deleted: true`, version + 1 |
 | POST | `/api/v1/events/{id}/restore` | `If-Match: "5"` | `200 {"version": 6}` |
@@ -405,50 +449,84 @@ A stale `If-Match` is `409 {"error": "version_conflict", "message": "Someone
 else changed this event.", "row": {…the current row…}}`.  A write to a deleted
 row is `409` too, with the row, so the page can offer refresh or restore.
 
-The server assigns the id on create.  The page replaces its temporary id with
-the returned one; the temporary id never reaches the store.
+The page sends a temporary id (`tmp-7f3`) on create; the answer carries it back
+beside the new id, and the page rewrites its Undo steps, override keys, flagged
+keys and comment anchors from that one answer.  The temporary id never reaches
+the store.
 
-### Overrides, marks and workflow
+The batch call exists for the page's many-event actions: the Dance Performance
+lining-up, Undo of a step that touched several events, Clear, and Restore once
+versions land.  Either every operation in the batch applies or none does, so a
+half-finished step cannot exist.  The cut is not in this increment (decision
+18): the page disables it until versions are stored, so `lk` is carried for
+later and no snapshot is taken without its versions table.
 
-One call per item, so two chairs on different marks never collide (CONC-01):
+### Overrides
+
+The page files an override under the warning's key, so the store does too.  The
+key is an opaque string such as `"04:12"`, or a day and a length for the Dance
+Performance rule, and it is not always a list of event ids.
+
+```json
+{"id": 9, "key": "04:12", "reason": "Same caller; the second event is a demo.",
+ "by": "T", "acc": ["T"], "cross": true, "evs": [41, 42],
+ "notified": ["P"], "pc": false, "version": 1}
+```
 
 ```
-POST   /api/v1/overrides            {"rule", "subject", "reason"} → 201 {"id", "version"}
-POST   /api/v1/overrides/{id}/accept
-DELETE /api/v1/overrides/{id}       If-Match
-PUT    /api/v1/marks/{evid}         {"notThisYear": true} → 204
-DELETE /api/v1/marks/{evid}         → 204
-PUT    /api/v1/workflow             {"state", "flagged", "review"}, If-Match → 200 {"version"}
+POST   /api/v1/overrides              {"key", "reason", "evs"} → 201 {"id", "version"}
+POST   /api/v1/overrides/{id}/accept  {"track"} → 200 {"version"}
+DELETE /api/v1/overrides/{id}         If-Match
 ```
 
-A mark is a row keyed by evid; the page's `rej` object is its map.  The
-workflow row holds the state, the flagged keys and the review list, which only
-change together in the page.
+`by` and `acc` hold role codes, not emails; the audit row carries the email.  An
+override without a reason is refused (CC-31) as a shape check.
+
+### Marks, workflow and review
+
+```
+PUT    /api/v1/marks/{evid}   {"notThisYear": true} → 204
+DELETE /api/v1/marks/{evid}   → 204
+PUT    /api/v1/workflow       {"stage", "flagged"}, If-Match → 200 {"version"}
+PUT    /api/v1/review         {"events"}, If-Match → 200 {"version"}
+```
+
+A mark is a row keyed by evid; the page's `rej` object is its map.  The stage is
+the page's number 0 to 3 with `stv` 4 beside it, and the flagged list travels
+with it because a cut changes both.  The review list is whole events set aside,
+and it changes on its own (at load, Set all aside, Put back, Clear), so it has
+its own row.  An event whose application changed is never deleted (decision
+16); it keeps its row and the review list records it.
 
 ### Tags and pairs
 
-Both are one shared object with a version, saved whole when the page's copy
-changes:
+One row per item, so two chairs tagging different applications never collide:
 
 ```
-PUT /api/v1/tags     {"added", "by"},              If-Match: "1" → 200 {"version": 2}
-PUT /api/v1/pairs    {"list"},                     If-Match: "1" → 200 {"version": 2}
+PUT    /api/v1/tags/added      {"names"}
+PUT    /api/v1/tags/{evid}     {"tags"}
+DELETE /api/v1/tags/{evid}
+POST   /api/v1/pairs           {"a", "b"}
+DELETE /api/v1/pairs/{a}/{b}
 ```
 
-Tags are the chair-added list and the per-application tags; the preassigned ones
-stay derived from the application data.  Pairs are `[[caller, band], …]` in the
-order they were matched.  A stale version is `409` with the current object, and
-the page merges or reloads.
+Tags are one row of chair-added names and one row per application.  The
+preassigned tags stay derived from the data and are never stored.  A pair is two
+evids in the order they were matched; removing it works from either order, and
+adding the same pair twice is harmless.  These rows carry no `If-Match`: the
+worst a stale write can do is replace one application's tags, and the audit
+records it.
 
 ### What the server checks
 
 - Shape: required fields, types, `kind` in its set, whole numbers for `start`
-  and `length`, non-empty strings in `evids`.
+  and `length`, non-empty strings in `evids`, an override's `reason` present.
 - The hall: `hallId` must be one in the served `config.json`.
-- Nothing else.  No day-hour check, no conflict, no track rule.  The page's
-  three refusals (the Dance Performance block and the two Not This Year cases)
-  stay in the page, and a script that writes directly can get round them; that
-  is accepted for now.
+- Nothing else.  No day-hour check, no conflict, no track rule, no lock, no
+  stage rule.  The page's refusals stay in the page, and a script that writes
+  directly can get round them (decision 17); the audit names whoever does.
+- A batch is all or none: a bad row refuses the whole call and nothing is
+  written.
 - A failure is `422 {"error": "invalid", "message": "…", "fields": {...}}`.
 
 ### Audit and the sequence number
@@ -465,12 +543,18 @@ appear in a before or after value.
 | Actor | May write |
 | --- | --- |
 | `A`, `admin` | anything, working as any role |
-| `T` `P` `R` `J` `F` `M` (with or without `AD`) | anything the page allows; the server checks only that they are signed in and not read-only |
+| `T` `P` `R` `J` `F` `M` (with or without `AD`) | anything the page allows; the server checks only that they are signed in and the role is one they hold |
 | `FC`, `FAM`, the shared password | nothing: `403 {"error": "read_only"}` |
 
-The page still applies the track rules; the server does not, yet.  When the
-rulebook can be shared (the page's `roles.js` rules read against the tracks in
-`config.json`), a later increment moves them to the server.
+A chair holds `FC` as well, to look at everything read-only, so a write made
+while working as `FC` is refused even though the person also holds a track
+role.  The role the write names decides, not the person's fullest role.
+
+The page still applies the track rules, the cut locks and the Program Chair-only
+stages; the server does not, yet (decision 17).  When the rulebook can be shared
+(the page's `roles.js` rules read against the tracks in `config.json`), a later
+increment moves them to the server.  The cut itself is not available in this
+increment (decision 18).
 
 ## Errors
 
@@ -523,11 +607,12 @@ Decided, in this order:
 | --- | --- |
 | Role sets and the main role | `p_user_roles`, the authorized-email page, `/api/v1/me` `roles` |
 | The page reading its role | `GET /api/v1/me` from the page, the Working-as list |
-| The shared store | `GET /api/v1/grid`, events, overrides, marks, workflow, tags, pairs |
+| The shared store | `GET /api/v1/grid`, events (and `/events/batch`), overrides, marks, workflow, review, tags, pairs |
+| The cut and versions | deferred together (decision 18): no cut until versions are stored |
 | Polling | `GET /api/v1/changes?since=`, after the store is in use |
 
-Later, still a guess: comments, versions, uploads, exports, change requests and
-the rejection release.
+Later, still a guess: comments, versions (and the cut), uploads, exports, change
+requests and the rejection release.
 
 ## Comments (guess, later)
 
@@ -588,6 +673,10 @@ Tabs, 17 fixed columns, no header, CRLF (EXP-01, EXP-05); the name starts with
 - Every write records who, as which role, what and when, with before and after.
 - `year` and `test_flag` are part of the key for all stored work.
 - A hall is a stable id; a placeholder is an event; a pair is two evids.
+- An event is never removed because its application changed; the review list
+  records it (decision 16).
+- The cut waits for versions, so its locks and its snapshot arrive together
+  (decision 18).
 - The role ids are the page's Working-as ids; a release that changes them
   arrives with a `release-note.txt` line, and the login roles follow it.
 - The page's saved work is the shared store's copy: a browser holds unsaved
@@ -603,12 +692,14 @@ All new tables are in the apply MySQL database and take the `p_` prefix.
 | `p_user_roles` | email, role | next |
 | `p_login_tokens` | sha256 of a sign-in token, email, expiry, used at | now |
 | `p_sessions` | sha256 of the session id, email, main role, CSRF token, expiry, seen | now |
-| `p_events` | year, test, day, hall id, start, length, evids, kind, note, version, deleted | next |
-| `p_overrides` | rule, subject, reason, state, by, version | next |
+| `p_events` | year, test, day, hall id, start, length, evids, kind, `na`, note, `lk`, `l`, `fam`, `o`, `ap`, version, deleted | next |
+| `p_overrides` | key, reason, by, acc, cross, evs, notified, pc, version | next |
 | `p_marks` | evid, year, test (Not This Year) | next |
-| `p_workflow` | year, test, state, flagged, review, version | next |
-| `p_tags` | year, test, added, by, version | next |
-| `p_pairs` | year, test, list, version | next |
+| `p_workflow` | year, test, stage, stv, flagged, version | next |
+| `p_review` | year, test, the set-aside events, version | next |
+| `p_tags` | one row per evid with its tags | next |
+| `p_tag_added` | year, test, the chair-added names | next |
+| `p_pairs` | year, test, a, b (one row per pair, matched order) | next |
 | `p_audit` | seq, at, by, role, entity, id, op, before, after | next |
 | `p_comments` | thread, anchor, notes, open | later |
 | `p_versions` | year, note, snapshot, created by, at | later |
@@ -628,9 +719,14 @@ All new tables are in the apply MySQL database and take the `p_` prefix.
 - One database account serves both the PHP application and this server; the
   compensating controls are the three `p_` tables the auth code may name, the
   hex literals every value is written as, and the nightly dump.
-- The page keeps the rules for which role changes which track, and the three
-  refusals; the server checks only shape, hall and session.  Moving the rules to
-  the server is a later increment.
+- The page keeps the rules for which role changes which track, the cut locks
+  and the Program Chair-only stages; the server checks only shape, hall, role
+  and session.  Moving the rules to the server is a later increment (decision
+  17).
+- The cut waits for versions (decision 18), so a cut's lock and its snapshot
+  always arrive together.
+- A sign-in always starts on the main role, so no remembered role survives a
+  reload.
 - Comments stay in the browser until their increment; the priority marks and
   the selection work stay there until the selection endpoints.
 - The polling interval, the note and comment field names, and the upload

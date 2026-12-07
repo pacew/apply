@@ -87,8 +87,9 @@ one is not tied to the summer; do it when there is a quiet hour.
       `p_user_roles`, keep `p_users.access_level` as the main role, give the
       authorized-email page a checkbox per role plus a main-role choice, and
       have `/api/v1/me` return `level` and `roles`.  `AD` is only ever held
-      with a dance track role.  Changing either the roles or the main role
-      deletes that person's sessions.
+      with a dance track role, and every chair role is held with `FC` so the
+      read-only All Tracks view stays available.  Changing either the roles or
+      the main role deletes that person's sessions.
 - [ ] The page builds Working as from `/api/v1/me`'s `roles`, starts on the
       main role, and offers every role to `A` and `admin`; it falls back to
       today's behaviour when the endpoint is missing or answers 401.
@@ -107,18 +108,34 @@ one is not tied to the summer; do it when there is a quiet hour.
 The full decision list is at the top of `server/API.md`.  The order to build it:
 
 - [ ] Role sets and the main role first, because they touch what is already
-      live.
-- [ ] The store starts empty: `p_events` (server-assigned id, per-row version,
-      tombstone), `p_overrides`, `p_marks`, `p_workflow`, `p_tags`, `p_pairs`,
-      and `p_audit` (one row per write; its number is the change sequence).
-- [ ] `GET /api/v1/grid` returns the seq and the six pieces; the page loads it
-      once and writes through on every change.  No polling yet.
+      live.  A sign-in starts on the main role; the page stops restoring the
+      last role it remembered.
+- [ ] The store starts empty.  Tables: `p_events` (id from the server, a
+      temporary id mapped back, per-row version, tombstone, and the page's
+      `na`, `lk`, `l`, `fam`, `o`, `ap` carried unchanged), `p_overrides`
+      (keyed by the warning key, with `by`/`acc` as roles and `cross`,
+      `notified`, `pc`), `p_marks`, `p_workflow` (stage and flagged),
+      `p_review` (the set-aside events), `p_tags` (one row per evid) plus
+      `p_tag_added`, `p_pairs` (one row per pair), and `p_audit` (one row per
+      write; its number is the change sequence).
+- [ ] `GET /api/v1/grid` returns the seq and the pieces; the page loads it once
+      and writes through on every change.  No polling yet.  `POST
+      /api/v1/events/batch` writes several events all-or-none, for the Dance
+      Performance lining-up, Undo of a multi-event step and Clear.
 - [ ] Validation is shape plus a hall id from the served `config.json`; no
-      schedule rule, no track rule.  Writes carry `X-Neffa-Role`, which the
-      server checks against the person's roles and records.
+      schedule rule, no track rule, no lock and no stage rule.  Writes carry
+      `X-Neffa-Role`, which the server checks against the person's roles and
+      records.
+- [ ] An event whose application changes is never deleted; the review list
+      records it, and the page computes the list at load as it does today.
+- [ ] The cut is disabled until versions are stored, so a lock and its snapshot
+      arrive together.
+- [ ] The page needs a diff-and-save layer before any of this can write
+      through: the page saves whole objects today and does not know which item
+      changed.  Lynn's page PR comes first, against a stub server.
 - [ ] Later increments: polling on `seq`, comments (fields to match
-      `neffa_comments_v1`), priority marks and selection, versions, uploads,
-      exports, change requests, the rejection release.
+      `neffa_comments_v1`), priority marks and selection, versions and the cut,
+      uploads, exports, change requests, the rejection release.
 
 ## Database account (program server)
 

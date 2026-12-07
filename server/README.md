@@ -366,11 +366,13 @@ the owner but not by the group and the world.  The DSH file tools create mode
   it cannot reach the authorized-email page.  Turn it off when the accounts are
   in use.
 - The role set is the next change (2026-12-06): `p_user_roles`, several roles
-  per email, one of them the main role the page starts on, with `AD` only ever
-  held alongside a dance track role.  The authorized-email page grows a checkbox
-  per role and a main-role choice, and the page builds Working as from
-  `/api/v1/me`'s `roles`: `A` and `admin` get every role, everyone else only
-  their own.  `API.md` has the full decision list.
+  per email, one of them the main role a sign-in starts on (the page stops
+  restoring the last role), `AD` only ever held alongside a dance track role,
+  and `FC` held with every chair role so the read-only All Tracks view stays.
+  The authorized-email page grows a checkbox per role and a main-role choice,
+  and the page builds Working as from `/api/v1/me`'s `roles`: `A` and `admin`
+  get every role, everyone else only their own.  `API.md` has the full decision
+  list.
 
 ## Current limitations
 
