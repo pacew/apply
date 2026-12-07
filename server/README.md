@@ -310,10 +310,13 @@ curl -sS -X POST -H 'Content-Type: application/json' \
 
 and sends the returned token as `X-Neffa-Token` (or `Authorization: Bearer`).
 CORS is allowed only for the configured origins.  `GET /api/v1/me` returns
-`{"email","level","csrf","year","apply","schedule","expiresAt"}`; `level` is
-one of the page's Working-as ids (`A`, `T`, `P`, `R`, `J`, `F`, `M`, `AD`,
-`FC`, `FAM`) or `admin`.  Login does not choose a workspace; call
-`PUT /api/v1/settings` or use `http://ai:18411/program.py/settings`.
+`{"email","level","roles","csrf","year","apply","schedule","expiresAt"}`.
+`level` is the person's main role and `roles` the list the page may offer,
+main role first: one of the page's Working-as ids (`A`, `T`, `P`, `R`, `J`,
+`F`, `M`, `AD`, `FC`, `FAM`) or `admin`.  Until the role-set work lands,
+`roles` is a list of one and `AD` is not offered alone.  Login does not choose
+a workspace; call `PUT /api/v1/settings` or use
+`http://ai:18411/program.py/settings`.
 
 ## Tests
 
@@ -352,17 +355,22 @@ the owner but not by the group and the world.  The DSH file tools create mode
   reduced to the word `rejected`; the loader only needs to know the flag.
 - The cache holds names and notes.  Keep `~/program/` out of the web root and
   out of any repository.
-- Accounts are per email in `p_users`, one role each.  The roles are the
+- Accounts are per email in `p_users`, one role each today.  The roles are the
   page's own "Working as" values (`A` Program Chair, `T P R J F M` the track
   chairs, `AD` the All Dance chair, `FC` and `FAM` read-only), plus `admin`.
   `admin` and `A` both reach `/program.py/admin/users`, where each row has a
-  role picker; a role change
-  signs that person out of every browser.  The retired `user` level is still
-  accepted on an old row so a sign-in cannot break.  The shared committee
-  password is the interim way in (`password_login`, default on); it signs in as
-  `anonymous` at level `FC`, so it cannot reach the authorized-email page.  Turn
-  it off when the accounts are in use.  Per-track enforcement in the page is
-  later work.
+  role picker; a role change signs that person out of every browser.  The
+  retired `user` level is still accepted on an old row so a sign-in cannot
+  break.  The shared committee password is the interim way in
+  (`password_login`, default on); it signs in as `anonymous` at level `FC`, so
+  it cannot reach the authorized-email page.  Turn it off when the accounts are
+  in use.
+- The role set is the next change (2026-12-06): `p_user_roles`, several roles
+  per email, one of them the main role the page starts on, with `AD` only ever
+  held alongside a dance track role.  The authorized-email page grows a checkbox
+  per role and a main-role choice, and the page builds Working as from
+  `/api/v1/me`'s `roles`: `A` and `admin` get every role, everyone else only
+  their own.  `API.md` has the full decision list.
 
 ## Current limitations
 
@@ -372,8 +380,9 @@ the owner but not by the group and the world.  The DSH file tools create mode
 - Two password slots and one superuser role are still in `config.json` for the
   development fallback; the normal sign-in is a per-email account.  The role is
   recorded per account and shown on the authorized-email page, but the page's
-  Working-as dropdown does not read it yet, so a track chair can still switch
-  the dropdown to another track.
+  Working-as dropdown does not read it yet, so a chair can still pick another
+  track.  The role-set work replaces that with a list read from
+  `/api/v1/me`.
 - Test applications are not implemented.
 - The 2027 grid file is a manual export; 2026 history is bundled.
 - The page does not poll `/version` yet; reload to see new applications.
@@ -385,10 +394,14 @@ the owner but not by the group and the world.  The DSH file tools create mode
 The server is structured so the write path can be added without rewriting the
 data layer:
 
-1. A workspace save (`GET/PUT /api/v1/workspace`) with a version, a per-entity
-   journal, and comments.  This is what lets the committee stop using the
-   browser as the store.
-2. `GET /changes?since=N` polling, so chairs see each other's edits.
+1. Event-by-event saving (decided 2026-12-06): `GET /api/v1/grid` loads the
+   year's work once, and `POST`/`PATCH`/`DELETE` on `/api/v1/events` write one
+   row at a time, with an id assigned by the server, a version per row and a
+   tombstone for a removal.  Overrides, Not This Year marks, the workflow
+   state, tags and pairs come with it, one item at a time.  Every write leaves
+   one audit row.  The store starts empty; nothing is imported from a browser.
+2. `GET /changes?since=N` polling on the audit sequence, so chairs see each
+   other's edits without reloading.
 3. Server-side versions and snapshots.
 4. A Python rules module, with the JavaScript rules as the test oracle.
-5. `webgrid.tsv` export from the stored workspace, with the golden-file test.
+5. `webgrid.tsv` export from the stored work, with the golden-file test.

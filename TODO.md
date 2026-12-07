@@ -83,15 +83,42 @@ one is not tied to the summer; do it when there is a quiet hour.
       person's sign-in into a 500.  (The chair-role migration went out this way
       on production on 2026-12-02: `program@neffa.org` is now `A` and
       `anonymous` is `FC`.)
-- [ ] The page's own "Working as" dropdown is not yet tied to the login role.
-      The role ids match (`A`, `T`, `P`, `R`, `J`, `F`, `M`, `AD`, `FC`,
-      `FAM`), so the page can preselect the session's role and stop offering
-      the others once the write path lands.
+- [ ] Roles become a set per person (decided 2026-12-06, see `API.md`): add
+      `p_user_roles`, keep `p_users.access_level` as the main role, give the
+      authorized-email page a checkbox per role plus a main-role choice, and
+      have `/api/v1/me` return `level` and `roles`.  `AD` is only ever held
+      with a dance track role.  Changing either the roles or the main role
+      deletes that person's sessions.
+- [ ] The page builds Working as from `/api/v1/me`'s `roles`, starts on the
+      main role, and offers every role to `A` and `admin`; it falls back to
+      today's behaviour when the endpoint is missing or answers 401.
 - [ ] Nothing stops a Program Chair or admin from removing the last admin row
       or demoting themselves; `p_users` is recoverable from the dump.
+- [ ] Read the release's `release-note.txt` before installing it: it names the
+      commit, the file sizes, any change to `src/config.json`, and any change
+      to the Working-as ids.  Keep the login roles and the served config in
+      step with it.
 - [ ] After adding any file under `server/` (or anywhere in this repo), run
       `python3 -m pytest tests/test_file_permissions.py`; the DSH tools create
       mode 600, which Apache (`www-data`) cannot read.
+
+## Shared store, first increment (decided 2026-12-06)
+
+The full decision list is at the top of `server/API.md`.  The order to build it:
+
+- [ ] Role sets and the main role first, because they touch what is already
+      live.
+- [ ] The store starts empty: `p_events` (server-assigned id, per-row version,
+      tombstone), `p_overrides`, `p_marks`, `p_workflow`, `p_tags`, `p_pairs`,
+      and `p_audit` (one row per write; its number is the change sequence).
+- [ ] `GET /api/v1/grid` returns the seq and the six pieces; the page loads it
+      once and writes through on every change.  No polling yet.
+- [ ] Validation is shape plus a hall id from the served `config.json`; no
+      schedule rule, no track rule.  Writes carry `X-Neffa-Role`, which the
+      server checks against the person's roles and records.
+- [ ] Later increments: polling on `seq`, comments (fields to match
+      `neffa_comments_v1`), priority marks and selection, versions, uploads,
+      exports, change requests, the rejection release.
 
 ## Database account (program server)
 

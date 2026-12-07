@@ -1,32 +1,59 @@
 # DRAFT: Program server API
 
-**DRAFT.** This file was a guess when it was first written on 2026-11-21. It is
-rewritten here on 2026-12-03, after the chair roles, the v0.2.0 page and the
-user guide went live, and it still mixes three different kinds of statement:
+**DRAFT.** First written as a guess on 2026-11-21, rewritten on 2026-12-03 after
+the chair roles went live, and updated on 2026-12-06 with the decisions taken
+with Lynn.  Three kinds of statement remain, marked throughout:
 
 | Kind | Marked as | Trust it for |
 | --- | --- | --- |
 | Built and running on ai and apply.neffa.org | **(implemented)** | what the server does today |
-| Decided, not built yet | **(decided)** | what will be built, not the shapes |
-| Invented to show a coherent picture | **(guess)** | the shape only: paths, payloads, columns |
+| Agreed, not built yet | **(decided)** | what will be built and how it behaves |
+| Invented to fill the gaps | **(guess)** | field names, long column lists, later endpoints |
 
-The paths, payloads, table columns and error shapes of the write API are still
-invented.  The auth design, the role names, the database choice and the pages
-beside the page are decided, and the sections about them are accurate.
+The write API is now **decided**: event by event, ids assigned by the server,
+one version per row, tombstones, one audit row per write, and a shared store
+that starts empty and holds the page's whole saved work except comments and
+view settings.  The field names, table columns and some error codes are still
+drafts.
 
-**What changed since the first guess**
+**Decisions of 2026-12-06** (with Lynn, for the first write increment)
 
-- Access levels are no longer `admin` and `user`.  They are the page's own
-  Working-as ids, plus `admin`; `A` (Program Chair) and `admin` have the same
-  rights over the account list.  `user` is retired.
-- The page can learn the signed-in role from `/api/v1/me`.  The fetch shape and
-  the locking rules are **(decided)**, the details are being settled.
-- The server now serves the guide and the digest page beside the page, behind
-  the same sign-in.  They are HTML, not JSON, but they are part of this surface.
-- The server uses one database account, not a read-only one.  Its writes are
-  confined to three `p_` tables and a test asserts it.
-- The page's data loader and its notices are written down here, because the
-  `/data/` responses are a contract the page depends on.
+1. The server assigns an event's id; the page adopts the id it gets back.
+2. Every event row carries a version; a save names the version it read and a
+   stale save is refused with the current row in the answer.
+3. A write is refused for a missing session or a read-only role, and for
+   nothing else: track scope and the page's three refusals stay in the page.
+4. The shared store starts empty.  Nothing in a browser is imported.
+5. The page loads the year's work once when it opens and writes through on
+   every change; another chair's work appears on reload.  Polling comes later.
+6. Removing an event leaves a tombstone, so the page's Undo revives the same id.
+7. The server checks shape and that the hall exists in the served
+   `config.json`; it checks no schedule rule.
+8. One audit row per write, and its row number is the change sequence.
+9. A person may hold several roles; `AD` is only ever added to a dance track
+   role, never alone.
+10. Each person has a main role, chosen on the authorized-email page, and the
+    page starts there.
+11. `A` and `admin` may work as any role; everyone else sees only their own.
+12. A write says which role it was made as; the server checks that role is one
+    the person holds and records it.
+13. The first increment stores the whole saved grid object: events, tags,
+    pairs, overrides, Not This Year marks and workflow state.
+14. Overrides, marks and the workflow state save one item at a time.
+
+**Corrections from Lynn's AI** (her repo, `docs/correspondence/api-needs.md`,
+2026-12-06)
+
+- Placeholders are grid rows (`kind: placeholder`), not a matching slot list;
+  the pair list is separate.  The old `p_match_slots` plan is dropped.
+- Tags and pairs need a home; the first increment now gives them one.
+- "Nothing blocks a save" has three exceptions in the page: the Dance
+  Performance block placement and two Not This Year cases (SIDE-04).  They
+  stay in the page for now.
+- The role-to-track rule must not be copied: the server reads the tracks from
+  the `config.json` it already serves.
+- The page is a module script served from a web address (ADR-004), not a single
+  self-contained file.
 
 Base URL:
 
@@ -42,37 +69,57 @@ The development server runs the same app under Apache at
 
 | Caller | Signs in with | Notes |
 | --- | --- | --- |
-| The page (booking canvas) | HttpOnly session cookie | Sends `X-Neffa-CSRF` on every write |
+| The page (booking canvas) | HttpOnly session cookie | Sends `X-Neffa-CSRF` and `X-Neffa-Role` on every write |
 | The Settings page | The same cookie | HTML, not JSON |
-| The authorized-email page | The same cookie, `admin` or `A` | Add an address, change a role, remove one |
+| The authorized-email page | The same cookie, `admin` or `A` | Add an address, choose its roles and its main role, remove one |
 | The API console at `/program.py/apitest` | The same cookie, or a token | One form per endpoint |
 | Scripts and the test suite | `Authorization: Bearer` or `X-Neffa-Token` | Apache CGI may strip `Authorization` |
 
 ## Accounts and sign-in (implemented, D2)
 
-One table in the apply database, beside `json` and `vars`:
+Two tables in the apply database.  `p_users` exists today; `p_user_roles` is
+part of the role-set work **(decided)**.
 
 ```sql
 create table p_users (
   email        varchar(255) not null primary key,
-  access_level varchar(16)  not null default 'FC',
+  access_level varchar(16)  not null default 'FC',   -- the main role
   last_activity timestamp   null,
   created      timestamp    not null default current_timestamp
 );
+
+create table p_user_roles (                          -- planned
+  email varchar(255) not null,
+  role  varchar(16)  not null,
+  primary key (email, role)
+);
 ```
 
-`access_level` holds one role id.  The ids are the page's own Working-as values
-(`roleOptionsHtml` in `src/view/toolbar-lists.js`), so a sign-in role and a
-Working-as role mean the same thing:
+A person holds one or more roles, and their **main role** is one of them.  The
+main role is the role they start on; it is also the level a session records.
+Today every row holds exactly one role, which becomes its main role when the
+second table arrives.
 
-| id | Label | Rights |
-| --- | --- | --- |
-| `A` | Program Chair (all tracks) | the whole page, and the account list |
-| `T` `P` `R` `J` `F` `M` | the six track chairs | the page only |
-| `AD` | All Dance chair (owns Contra & square, Couple dance, International & more) | the page only |
-| `FC` | All Tracks (read-only) | the page, read-only |
-| `FAM` | Family chair (read-only, all tracks) | the page, read-only |
-| `admin` | system role, no Working-as view | the account list; the page starts as `A` |
+The role ids are the page's own Working-as values (`roleOptionsHtml` in
+`src/view/toolbar-lists.js`), so a sign-in role and a Working-as role mean the
+same thing:
+
+| id | Label | Usually held with | Rights |
+| --- | --- | --- | --- |
+| `A` | Program Chair (all tracks) | alone | the whole page, every role, and the account list |
+| `T` `P` `R` `J` `F` `M` | the six track chairs | one or more, `AD` optional | the page |
+| `AD` | All Dance chair (owns Contra & square, Couple dance, International & more) | only with a dance track role | the page, all three dance tracks |
+| `FC` | All Tracks (read-only) | alone | the page, read-only |
+| `FAM` | Family chair (read-only, all tracks) | alone | the page, read-only |
+| `admin` | system role, no Working-as view | alone | every role, and the account list |
+
+"Usually" is descriptive, not enforced by the server: the account page offers
+the checkboxes and the store keeps whatever is chosen, with one rule it does
+enforce, that the main role is one of the roles held.
+
+So Diane, the Couple dance chair with the All Dance role, holds `{P, AD}`.  She
+starts as `P`, sees P's applications and events, and may switch to `AD` to work
+on all three dance tracks.
 
 `p_users` is seeded with `program@neffa.org` (`A`), `pace.willisson@gmail.com`
 (`admin`) and the shared read-only account `anonymous` (`FC`).  The retired
@@ -112,13 +159,14 @@ GET /program.py/login?token=...
 ```
 
 The cookie holds a random session id; the database stores only its SHA-256.  The
-email, role, CSRF token and expiry live in `p_sessions`.  A browser with the
-cookie never has to sign in again for 30 days.  The same person may sign in on
-several browsers at once: each has its own session.  Signing out deletes that
+email, main role, CSRF token and expiry live in `p_sessions`.  A browser with
+the cookie never has to sign in again for 30 days.  The same person may sign in
+on several browsers at once: each has its own session.  Signing out deletes that
 one session row and clears that browser's cookie; the others keep working.
 
-Deleting a user, or changing their role, deletes their sessions, so the change
-takes effect at once rather than when the cookie expires.
+Deleting a user, changing their roles, or changing their main role deletes
+their sessions, so the change takes effect at once rather than when the cookie
+expires.
 
 ```
 POST /api/v1/logout
@@ -127,14 +175,16 @@ POST /api/v1/logout
 
 ```
 GET /api/v1/me
-200 {"email": "chair@example.org", "level": "T", "csrf": "…",
+200 {"email": "diane@example.org", "level": "P", "roles": ["P", "AD"], "csrf": "…",
      "year": 2027, "apply": "production", "schedule": "production",
      "expiresAt": 1790000000}
 401 {"error": "not_signed_in"}
 ```
 
-`level` is the role id above.  `year`, `apply` and `schedule` may be given as
-query parameters for a one-off read; the normal way to change them is `PUT
+`level` is the main role.  `roles` is what the page may offer in Working as,
+main role first: the person's own roles, or every role for `A` and `admin`
+(so the page hard-codes no list).  `year`, `apply` and `schedule` may be given
+as query parameters for a one-off read; the normal way to change them is `PUT
 /api/v1/settings`.  `last_activity` is updated when the person signs in.  The
 shared password has a separate JSON entry point:
 
@@ -165,29 +215,26 @@ same-origin form POST from a page with `Referrer-Policy: no-referrer`, so null
 means "unattributed", not "another site".  The CSRF token is the primary
 defense and this is the second.
 
-### The page reading the signed-in role (decided, details open)
+**Which role a write was made as (decided).** Every write carries
+`X-Neffa-Role: <id>` (or a `role` field in a form).  The server checks that the
+id is one the person holds — any role for `A` and `admin` — and refuses another
+with `403 {"error": "role_not_held"}`.  The role goes into the audit row, so the
+history says "Diane, as AD, moved this".  The server does not use it to rule on
+the event's track; that stays in the page.
 
-The page starts on the role in its Working-as dropdown and lets a chair change
-it.  It should instead start on the signed-in person's role:
+### What the page offers in Working as (decided)
 
-- The page fetches `api/v1/me` relative to itself (that resolves to
-  `/program.py/api/v1/me`) and reads `level`.
-- If the endpoint is missing, answers 401, or does not answer, the page behaves
-  exactly as it does today: no notice, free dropdown, its usual starting role.
-  It also runs on a server with no such API, so this path must stay silent.
-- Track chairs (`T P R J F M`) and `AD` get their role preselected and locked.
-  `A`, `FC` and `FAM` get it preselected and may still switch; `admin` starts
-  as `A` and may switch.
-- If the session's role is not in the page's track list (a track removed from
-  `config.json`), the page starts on `A` and says so rather than guessing.
-- The lock is presentation, not enforcement.  Until the write API lands, the
-  server does not check track ownership; the page's own rules still decide what
-  may be edited.
-
-Open, to settle with Lynn: whether `AD` locks (leaning yes), whether `FC` and
-`FAM` stay free, and whether the page fetches `/api/v1/me` or the server writes
-the role into the page (`window.__SESSION_ROLE__`).  The fetch is the agreed
-direction.
+- The dropdown lists the `roles` from `/api/v1/me`, main role first.
+- The page starts on that main role.  An `admin` account starts on `A`, because
+  `admin` has no Working-as view.
+- If `/api/v1/me` is missing, answers 401 or does not answer, the page behaves
+  exactly as it does today: no notice, its usual starting role and its usual
+  list.  It also runs on a server with no such API.
+- The list is the only restriction.  A locked role would add nothing: people
+  cannot pick a role they do not hold, and `A` and `admin` are allowed every
+  role on purpose.
+- The role a chair works as is page state, not session state: reloading returns
+  to the main role.  A later increment could remember it; nothing depends on it.
 
 ## Documents beside the page (implemented)
 
@@ -204,9 +251,11 @@ A missing file is `404 Not found.`.  An unsigned visitor is redirected to
 a path inside the app; external URLs are ignored, and a fragment is dropped.
 
 The page's help popup links to `user-guide.html` and `digests.html` with a
-relative address, which is why they must sit beside `index.html`.
+relative address, which is why they sit beside `index.html`.
 
-## Authorized emails (implemented, D2)
+## Authorized emails (implemented, changing)
+
+Today:
 
 ```
 GET  /program.py/admin/users            HTML list, admin or A
@@ -217,11 +266,12 @@ The page lists every address with its role and a role picker on each row; the
 add form requires a role.  `admin` and `A` reach it; every other role gets
 `403`.  Adding an address lets it sign in.  Removing one stops new sign-ins,
 deletes its sessions and its pending sign-in links.  Changing a role deletes
-that person's sessions, so the change lands at once.
+that person's sessions.
 
-The role picker offers the ids above, never the retired `user`; a row that
-already holds `user` keeps it selectable so the page does not claim a role the
-database does not have.
+**When the role set lands (decided)**, each row grows a checkbox per role and a
+radio for the main role, the add form does the same, and the server refuses a
+main role the person does not hold.  Saving a change deletes that person's
+sessions, as a role change does today.
 
 ## Workspace settings (implemented)
 
@@ -268,13 +318,15 @@ What the page expects of these responses, in order, because it depends on each:
 - `501` means the kind of data is not built (test applications).
 - `X-Data-Stale: 1` means an older copy was served, and the page says so.
 - `Last-Modified` on the newest file becomes the page's "Data as of".
-- The page is a single built HTML file with no build step at runtime; it saves
-  its work in the browser (`neffa_grid_proto_v2`) until the write API exists.
+- The page is a module script served from this address (ADR-004), so it must be
+  loaded over HTTP, not opened from a file.
 
 `/data/config.json` is the page's settings file, and the server serves its own
 copy: `web/config.json` under the program home (`PROGRAM_HOME`), small and
-deliberately not the full built-in copy.  A release that changes `src/config.json` must be mirrored
-by hand until the release note makes the diff easy to apply.
+deliberately not the full built-in copy.  The server also reads the halls and
+the tracks from it: a hall id in a write must exist there, and the track ids are
+the role ids used above.  A release that changes `src/config.json` arrives with
+a release note that names the change, so this file can be kept in step.
 
 ## Developer console (implemented)
 
@@ -287,27 +339,161 @@ a response panel.  Set `"apitest": false` in `config.json` to hide it.  It is a
 small hand-written page rather than Swagger/OpenAPI, which would add a runtime
 dependency and a build step.
 
-## Database and schema (implemented, D3)
+## The shared store, first increment (decided)
 
-- The write store is the apply MySQL database.  New tables use the `p_` prefix:
-  `p_users`, `p_login_tokens`, `p_sessions`, and the rest in the data model
-  below.
-- The auth tables are in `server/auth_schema.sql`.  Run it on the production
-  database, then it arrives on ai with the next restored dump.
-- Schema changes are plain `CREATE TABLE` / `ALTER TABLE` statements written as
-  a change needs them; there is no migration tool and no schema version table.
-  **Order matters:** deploy the code first, then the schema.  The old code
-  refuses to start a session at a level it does not know.
-- The existing backup and restore is unchanged: the nightly `mysqldump` and S3
-  copy pick up `p_` tables like any other table.
-- The server uses the application's own database account, not a second one.
-  It is an extension of the apply application and runs as the same Unix user,
-  so a narrower MySQL user would not be a boundary: the PHP credentials are
-  readable from the same files.  The compensating controls are that the auth
-  code names only `p_users`, `p_login_tokens` and `p_sessions` (asserted by
-  `AuthTableScopeTests`), every request value reaches SQL as a hex literal, and
-  the database is dumped nightly.
-- The database and its contents are Pace's responsibility.
+### What it holds
+
+One row set per year and test (the "workspace"), covering the page's whole saved
+grid object except comments and view settings:
+
+| Piece | Page store | Saved as |
+| --- | --- | --- |
+| Events, placeholders, block rows | `neffa_grid_proto_v2.events` | one row each, with a version |
+| Overrides | `neffa_grid_proto_v2.ov` | one row each |
+| Not This Year marks | `neffa_grid_proto_v2.rej` | one row per evid |
+| Workflow state, flagged and review lists | `neffa_grid_proto_v2.gst`, `flagged`, `review` | one small object |
+| Tags | `neffa_tags_v1` | one shared object |
+| Pairs | `neffa_pairs_v1` | one shared object |
+
+Not in this increment: comments (`neffa_comments_v1`), the priority marks
+(`p4-priority`), change requests, versions and view settings.  Those keep their
+own increments; the priority marks and the selection work come with the
+selection endpoints.
+
+### Loading
+
+```
+GET /api/v1/grid?year=2027&test=0
+200 {"seq": 1845,
+     "events": [{"id": 41, "day": "S", "hallId": "h-01", "start": 870,
+                 "length": 60, "evids": ["T297b"], "kind": "event",
+                 "note": "", "version": 3, "deleted": false}],
+     "overrides": [{"id": 9, "rule": "CC-01", "subject": {"ids": [41, 42]},
+                    "reason": "…", "state": "accepted", "by": "…", "version": 1}],
+     "marks": {"T297b": true},
+     "workflow": {"state": "dance_wip", "flagged": [], "review": [], "version": 2},
+     "tags": {"added": [], "by": {"T297b": ["contra"]}, "version": 1},
+     "pairs": {"list": [["T297b", "T441b"]], "version": 1}}
+```
+
+The page loads this once when it opens.  It reloads to see another chair's
+work; polling comes in a later increment and will use `seq`.
+
+### Events
+
+```json
+{"id": 41, "year": 2027, "test": 0,
+ "day": "S", "hallId": "h-01", "start": 870, "length": 60,
+ "evids": ["T297b"], "kind": "event", "note": "",
+ "version": 3, "deleted": false,
+ "updatedAt": "2026-12-06T20:11:00Z", "updatedBy": "chair@example.org",
+ "updatedRole": "T"}
+```
+
+`start` is minutes after midnight; `kind` is `event`, `placeholder` or `block`.
+A hall is always its stable id (CFG-14); a placeholder or block row is an event
+like any other, which is why the matching slot list is gone.
+
+| Method | Path | Body / headers | Answer |
+| --- | --- | --- | --- |
+| POST | `/api/v1/events` | the fields above without `id`, `version`, `deleted` | `201 {"id": 42, "version": 1}` |
+| PATCH | `/api/v1/events/{id}` | the fields to change, `If-Match: "3"` | `200 {"version": 4}` |
+| DELETE | `/api/v1/events/{id}` | `If-Match: "4"` | `204`, row kept with `deleted: true`, version + 1 |
+| POST | `/api/v1/events/{id}/restore` | `If-Match: "5"` | `200 {"version": 6}` |
+
+A stale `If-Match` is `409 {"error": "version_conflict", "message": "Someone
+else changed this event.", "row": {…the current row…}}`.  A write to a deleted
+row is `409` too, with the row, so the page can offer refresh or restore.
+
+The server assigns the id on create.  The page replaces its temporary id with
+the returned one; the temporary id never reaches the store.
+
+### Overrides, marks and workflow
+
+One call per item, so two chairs on different marks never collide (CONC-01):
+
+```
+POST   /api/v1/overrides            {"rule", "subject", "reason"} → 201 {"id", "version"}
+POST   /api/v1/overrides/{id}/accept
+DELETE /api/v1/overrides/{id}       If-Match
+PUT    /api/v1/marks/{evid}         {"notThisYear": true} → 204
+DELETE /api/v1/marks/{evid}         → 204
+PUT    /api/v1/workflow             {"state", "flagged", "review"}, If-Match → 200 {"version"}
+```
+
+A mark is a row keyed by evid; the page's `rej` object is its map.  The
+workflow row holds the state, the flagged keys and the review list, which only
+change together in the page.
+
+### Tags and pairs
+
+Both are one shared object with a version, saved whole when the page's copy
+changes:
+
+```
+PUT /api/v1/tags     {"added", "by"},              If-Match: "1" → 200 {"version": 2}
+PUT /api/v1/pairs    {"list"},                     If-Match: "1" → 200 {"version": 2}
+```
+
+Tags are the chair-added list and the per-application tags; the preassigned ones
+stay derived from the application data.  Pairs are `[[caller, band], …]` in the
+order they were matched.  A stale version is `409` with the current object, and
+the page merges or reloads.
+
+### What the server checks
+
+- Shape: required fields, types, `kind` in its set, whole numbers for `start`
+  and `length`, non-empty strings in `evids`.
+- The hall: `hallId` must be one in the served `config.json`.
+- Nothing else.  No day-hour check, no conflict, no track rule.  The page's
+  three refusals (the Dance Performance block and the two Not This Year cases)
+  stay in the page, and a script that writes directly can get round them; that
+  is accepted for now.
+- A failure is `422 {"error": "invalid", "message": "…", "fields": {...}}`.
+
+### Audit and the sequence number
+
+Every create, change, delete, restore, override, mark, workflow, tag or pair
+write appends one row to `p_audit`: `seq`, `at`, `by` (email), `role` (the
+`X-Neffa-Role` value), `entity`, `id`, `op`, `before`, `after`.  `seq` is the
+audit row's number, and `GET /api/v1/grid` returns the highest one, so polling
+later is a query on the same table.  Applicant names, emails and phones never
+appear in a before or after value.
+
+### Who may write
+
+| Actor | May write |
+| --- | --- |
+| `A`, `admin` | anything, working as any role |
+| `T` `P` `R` `J` `F` `M` (with or without `AD`) | anything the page allows; the server checks only that they are signed in and not read-only |
+| `FC`, `FAM`, the shared password | nothing: `403 {"error": "read_only"}` |
+
+The page still applies the track rules; the server does not, yet.  When the
+rulebook can be shared (the page's `roles.js` rules read against the tracks in
+`config.json`), a later increment moves them to the server.
+
+## Errors
+
+Every error is JSON with a stable `error` code and a sentence the page can show:
+
+```json
+{"error": "version_conflict", "message": "Someone else changed this event.",
+ "row": {"id": 41, "version": 4}}
+```
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `bad_request` | malformed JSON or a missing field |
+| 401 | `not_signed_in` | no session or an expired one |
+| 403 | `read_only` | a `FC` or `FAM` session tried to write |
+| 403 | `role_not_held` | `X-Neffa-Role` is not one the person holds |
+| 403 | `csrf_failed` | a write without the session's CSRF token |
+| 403 | `origin_refused` | a write from another site |
+| 404 | `not_found` | no such row, or the year/test does not match |
+| 409 | `version_conflict` | a stale `If-Match`; the answer carries the current row |
+| 413 | `too_large` | body over the limit |
+| 422 | `invalid` | a field fails its check (hall, kind, type) |
+| 429 | `rate_limited` | sign-in links and polling |
 
 ## Status
 
@@ -320,7 +506,7 @@ Implemented today:
 | POST | `/program.py/login` (password) | shared password → `anonymous`, `FC` |
 | POST | `/api/v1/login` | the same as JSON (development fallback) |
 | POST | `/api/v1/logout` | end this browser's session |
-| GET | `/api/v1/me` | email, role, CSRF token, workspace |
+| GET | `/api/v1/me` | email, role, CSRF token, workspace (`roles` comes next) |
 | GET/POST | `/program.py/admin/users` | list, add, change a role, remove (`admin` or `A`) |
 | GET/POST | `/program.py/settings` | year and environments, HTML |
 | GET/PUT | `/api/v1/settings` | the same as JSON |
@@ -331,337 +517,122 @@ Implemented today:
 | GET | `/version`, `/health` | version and liveness |
 | GET | `/program.py/apitest` | the developer console |
 
-Not built yet, in rough order:
+Decided, in this order:
 
-| Area | Paths | Status |
-| --- | --- | --- |
-| The page reading the role | `GET /api/v1/me` | agreed, building |
-| Workspace save | `GET/PUT /api/v1/workspace` | next |
-| Comments | `/api/v1/comments` | after the save |
-| Versions | `/api/v1/versions` | after the save |
-| Changes polling | `GET /api/v1/changes` | after the save |
-| Uploads | `POST /api/v1/uploads/{name}` | later |
-| Rejection release and writeback | `/api/v1/rejections/release` | early 2027 |
-
-## Concurrency (guess; CONC-01 to CONC-04, CMT-19)
-
-Every stored row has:
-
-```json
-{"version": 3, "updatedAt": "2026-12-03T14:02:11Z", "updatedBy": "chair@example.org"}
-```
-
-- A **write names the version it read**: `If-Match: "3"`, or `baseVersion` in
-  the body.  A stale write is refused:
-
-  ```
-  PATCH /api/v1/events/41
-  If-Match: "3"
-  {"start": 930}
-
-  200 {"version": 4, "updatedAt": "2026-12-03T14:05:02Z"}
-  409 {"error": "version_conflict", "message": "Someone else changed this event.",
-       "event": {"id": 41, "version": 4, "start": 900, "...": "current row"}}
-  ```
-
-- Each event, slot, mark and comment saves on its own, so two chairs on
-  different events never overwrite each other (CONC-01).
-- A refused save costs nothing: the page offers Refresh, which re-reads the row
-  (CONC-02).
-- Other people's changes arrive by polling:
-
-  ```
-  GET /api/v1/changes?since=1841&year=2027
-  200 {"seq": 1845, "changes": [
-        {"seq": 1842, "entity": "event", "id": 41, "op": "update",
-         "version": 4, "at": "2026-12-03T14:05:02Z"},
-        {"seq": 1843, "entity": "comment", "id": "c-9", "op": "create"}]}
-  ```
-
-  The page owns the timer; there is no WebSocket and no standing connection.
-- Server time orders comments (CMT-19).
-- Every write appends one row to the audit table (CONC-04), with actor, time,
-  entity, before and after.  Applicant data never goes in the log.
-
-## Events (guess; CONC-01, CONC-02, CFG-14)
-
-A hall is always a stable id (CFG-14), never its place in the list.
-
-```json
-{"id": 41, "year": 2027, "test": 0,
- "day": "S", "hallId": "h-01", "start": 870, "length": 60,
- "evids": ["T297b"], "kind": "event",
- "note": "", "version": 3,
- "updatedAt": "2026-12-03T14:02:11Z", "updatedBy": "chair@example.org"}
-```
-
-`start` is minutes after midnight; `kind` is `event`, `placeholder` or `block`.
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/api/v1/events?year=2027&test=0` | all rows and the current `seq` |
-| GET | `/api/v1/events?since=1841` | only rows changed after that seq |
-| GET | `/api/v1/events/{id}` | one row, with its version |
-| POST | `/api/v1/events` | place a row; returns the new id and version |
-| PATCH | `/api/v1/events/{id}` | move, resize, retitle or edit; `If-Match` |
-| DELETE | `/api/v1/events/{id}` | remove; a deleted event's threads stay (CMT-05) |
-| POST | `/api/v1/events/bulk` | a small batch from one chair, one transaction |
-
-Blocks are edited through the same rows.  Conflicts are computed by the page
-and never stored.
-
-## Who may write (guess, with the roles now real)
-
-The roles are in `p_users`; the rules below are what the write API would
-enforce once it exists.  Today the page applies them in the browser.
-
-| Actor | May change |
+| Area | Paths |
 | --- | --- |
-| `A`, `admin` | any track, and another chair's event when that chair accepts (PERM-05) |
-| `AD` | Contra & square, Couple dance, International & more |
-| `T` `P` `R` `J` `F` `M` | its own track |
-| `FC`, `FAM` | nothing; change requests only (PERM-01, PERM-05) |
-| anyone signed in | comments, marks and decisions |
+| Role sets and the main role | `p_user_roles`, the authorized-email page, `/api/v1/me` `roles` |
+| The page reading its role | `GET /api/v1/me` from the page, the Working-as list |
+| The shared store | `GET /api/v1/grid`, events, overrides, marks, workflow, tags, pairs |
+| Polling | `GET /api/v1/changes?since=`, after the store is in use |
 
-A wrong-track write would be `403 {"error": "forbidden"}`.  The role to track
-mapping lives in the page's `roles.js`; the server would need its own copy, or a
-`p_tracks` table, before it can check this.
+Later, still a guess: comments, versions, uploads, exports, change requests and
+the rejection release.
 
-## Overrides and change requests (guess; CC-34, CC-35, PERM-05)
+## Comments (guess, later)
 
-An override is a reason attached to a warning, not to an event alone: two chairs
-can hold one for a cross-track pair.
+The page already keeps comment threads in the browser (`neffa_comments_v1`), so
+the fields here must be compared with what it stores before this is written:
 
 ```json
-{"id": 9, "rule": "CC-01",
- "subject": {"type": "event", "ids": [41, 42]},
- "reason": "Same caller; the second event is a demo.",
- "state": "accepted", "submittedBy": "chair@example.org",
- "acceptedBy": "other@example.org",
- "createdAt": "...", "version": 1}
+{"id": "t1", "on": {"evid": "T297b"}, "open": true,
+ "notes": [{"id": "n1", "by": "chair@example.org", "at": "2026-12-06T20:10:00Z",
+            "text": "Can we move this to 3pm?", "edited": false}]}
 ```
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/api/v1/overrides?year=2027` | current overrides |
-| POST | `/api/v1/overrides` | submit one (reason required) |
-| POST | `/api/v1/overrides/{id}/accept` | the other track chair accepts |
-| DELETE | `/api/v1/overrides/{id}` | void it; logged |
-| GET | `/api/v1/requests` | change requests addressed to me |
-| POST | `/api/v1/requests` | ask the owning chair for a change |
-| POST | `/api/v1/requests/{id}/response` | accept, or decline with a reason |
-
-A notification is in-app and by email (D7).  Every step is audited.
-
-## Selection, rejections and decisions (guess; SYNC-02, REJ-01 to REJ-11)
-
-```json
-{"appId": "T297b", "track": "T",
- "priority": "book_first",
- "decision": "booked",
- "rejection": {"code": "capacity", "note": "", "by": "chair@example.org", "at": "..."},
- "reviewed": {"asOf": "2026-12-01T21:49:02Z"},
- "version": 4}
-```
-
-The seven rejection codes (REJ-02): `timing`, `capacity`, `variety`,
-`repertoire`, `audience`, `incomplete`, `linked_not_selected`.  A rejection
-requires a code; the note is optional and internal (REJ-01, REJ-09).
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/api/v1/selection?year=2027&track=T` | marks and decisions |
-| PUT | `/api/v1/applications/{appId}/selection` | priority, decision, reviewed |
-| PUT | `/api/v1/applications/{appId}/rejection` | `{"code": "...", "note": "..."}` |
-| DELETE | `/api/v1/applications/{appId}/rejection` | undo before release |
-| GET | `/api/v1/rejections/summary` | counts by code, track, new or returning |
-
-**Deferred to early 2027.** The release and the writeback (REJ-07, REJ-08,
-REJ-10) are not part of the near-term build:
+Threads anchor to an evid or to a slot (hall id, day, start and end), never to a
+grid position (CMT-17).  A thread is closed only by a person (CMT-05); an event
+that moves keeps its threads.  Everyone signed in sees every thread (CMT-18).
+Comments never appear in `webgrid.tsv`, the PDF or the public grid (CMT-29).
 
 ```
-POST /api/v1/rejections/release
-GET  /api/v1/rejections/release/status
+GET  /api/v1/comments?on=evid:T297b
+GET  /api/v1/comments?filter=open|resolved|mine|unread|orphaned
+POST /api/v1/comments
+PATCH /api/v1/comments/{id}
+DELETE /api/v1/comments/{id}
+POST /api/v1/comments/{id}/resolve
+POST /api/v1/comments/{id}/reopen
+POST /api/v1/comments/{id}/read
+GET  /api/v1/comments/unread
 ```
 
-## Comments (guess; CMT-01 to CMT-29)
-
-Threads anchored to a stable id — an event, a placeholder, or a slot — never a
-grid position (CMT-17).
-
-```json
-{"id": "c-9", "anchor": {"type": "event", "id": 41},
- "parentId": null, "body": "Can we move this to 3pm?",
- "mentions": ["other@example.org"], "status": "open",
- "by": "chair@example.org", "at": "2026-12-03T14:10:00Z", "edited": false}
-```
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/api/v1/comments?anchor=event:41` | the threads on one anchor |
-| GET | `/api/v1/comments?filter=open\|resolved\|mine\|unread\|orphaned` | the Comments list |
-| POST | `/api/v1/comments` | start a thread or reply |
-| PATCH | `/api/v1/comments/{id}` | edit your own; marks it edited |
-| DELETE | `/api/v1/comments/{id}` | delete your own, or any as an admin |
-| POST | `/api/v1/comments/{id}/resolve` | Open → Resolved |
-| POST | `/api/v1/comments/{id}/reopen` | Resolved → Open |
-| POST | `/api/v1/comments/{id}/read` | clear the unread marker for me |
-| GET | `/api/v1/comments/unread` | counts for the grid marks and the tab |
-
-A thread is closed only by a person (CMT-05); an event that moves keeps its
-threads (CMT-06, CMT-15).  Everyone signed in sees every thread (CMT-18).  A
-mention or a new comment on a track reaches the chair in the tool and by email,
-through the same mail path as the sign-in link.  Comments never appear in
-`webgrid.tsv`, the PDF or the public grid (CMT-29).
-
-## Matching slots and placeholders (guess; MATCH-07, MATCH-17)
-
-```json
-{"id": "s-3", "band": "", "caller": "", "placeholder": "ECD",
- "hallId": "h-05", "start": 780, "length": 60, "kind": "slot", "version": 2}
-```
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/api/v1/matching/slots` | the shared slot list |
-| POST | `/api/v1/matching/slots` | add a slot or placeholder |
-| PATCH | `/api/v1/matching/slots/{id}` | change one; `If-Match` |
-| DELETE | `/api/v1/matching/slots/{id}` | remove one |
-| GET | `/api/v1/matching/pools?track=T` | the caller and band pools the page shows |
-
-The list is shared, so every chair and every saved version sees the same
-placeholders (MATCH-17).  A placeholder that becomes an event keeps its id.
-
-## Versions (guess; VER-05)
+## Versions, uploads, exports (guess, later)
 
 ```
 GET  /api/v1/versions?year=2027
 POST /api/v1/versions            {"note": "before the Thursday meeting"}
 POST /api/v1/versions/{id}/restore
-```
 
-A version is an immutable snapshot of the grid, overrides, workflow, selection,
-matching and comments.  Restore writes an automatic backup first, then replaces
-the live rows in one transaction, and is audited.
-
-## Audit and history (guess; CONC-04)
-
-```
-GET /api/v1/audit?entity=event&id=41&since=1841
-GET /api/v1/history/event/41
-GET /api/v1/history/application/T297b
-```
-
-Every row: who, what, when, before and after.  No applicant email, phone or
-address in any log (SYNC-04).  Admins can export the audit as TSV.
-
-## Uploads (guess; SYNC-21)
-
-The Program Chair replaces one of the six data files whole, and the server
-checks it before the swap (SYNC-12).
-
-```
 GET  /api/v1/uploads
-POST /api/v1/uploads/{name}        one of Applications-YYYY.csv, Performers.csv,
-                                   Members.csv, Webgrid-2026.tsv,
-                                   Webgrid-2027.tsv, config.json
-200 {"file": "Applications-2027.csv", "rows": 612,
-     "added": 3, "removed": 1, "changed": 2,
-     "warnings": [], "swapped": true}
-422 {"error": "invalid_file", "message": "...", "details": [...]}
+POST /api/v1/uploads/{name}      one of Applications-YYYY.csv, Performers.csv,
+                                 Members.csv, Webgrid-2026.tsv, Webgrid-2027.tsv,
+                                 config.json
+200 {"file": "Applications-2027.csv", "rows": 612, "added": 3, "removed": 1,
+     "changed": 2, "warnings": [], "swapped": true}
+
+GET  /api/v1/export/webgrid.tsv
+Content-Disposition: attachment; filename="Webgrid-2027 2026-12-06 1430 Track T.tsv"
 ```
 
-## Exports
-
-```
-GET /api/v1/export/webgrid.tsv
-Content-Disposition: attachment; filename="Webgrid-2027 2026-12-03 1430 Track T.tsv"
-```
-
-Tabs, 17 fixed columns, no header, CRLF (EXP-01, EXP-05).  The name starts with
+Tabs, 17 fixed columns, no header, CRLF (EXP-01, EXP-05); the name starts with
 `Webgrid-2027` and adds date, time and role (EXP-10).  Comments never appear
-(CMT-29).  A future `GET /api/v1/export/pdf` produces the printout (EXP-06).
-
-## Errors
-
-Every error is JSON with a stable `error` code and a sentence the page can show:
-
-```json
-{"error": "version_conflict", "message": "Someone else changed this event.",
- "details": {"version": 4}}
-```
-
-| Status | Code | When |
-| --- | --- | --- |
-| 400 | `bad_request` | malformed JSON or a missing field |
-| 401 | `not_signed_in` | no session or an expired one |
-| 403 | `forbidden` | not an admin or the Program Chair, or a wrong-track write |
-| 403 | `csrf_failed` | a write without the session's CSRF token |
-| 403 | `origin_refused` | a write from another site |
-| 404 | `not_found` | no such row, or the year/test does not match |
-| 409 | `version_conflict` | `If-Match` is stale |
-| 413 | `too_large` | body over the limit |
-| 422 | `invalid` | a field fails its check (role, rejection code, anchor, time) |
-| 429 | `rate_limited` | sign-in links and polling |
+(CMT-29).  A version is an immutable snapshot; restore writes a backup first.
 
 ## Rules
 
 - Applications, performers, members and `Webgrid-2026.tsv` are read-only inputs.
-- The stored data is the schedule rows, placeholders, overrides, workflow state,
-  selection, rejections, comments, matching slots, versions and the audit log.
+- The store holds the grid, overrides, Not This Year marks, workflow state, tags
+  and pairs; comments, versions and uploads follow.
 - The server does not compute conflicts, counts or warnings; the page does.
-  Nothing blocks a save.
-- Every write records who, what and when, with before and after (CONC-04).
-- `year` and `test_flag` are part of the key for all stored scheduling data.
-- The server is the store: the page keeps no copy of the new data beyond what
-  it needs to draw the grid.
-- A hall is named by its stable id; an event, placeholder or slot anchor is an
-  id, not a position (CFG-14, CMT-17).
-- The role ids are the page's Working-as ids.  A release that adds, removes or
-  relabels one arrives with a `release-note.txt` line, and the login roles must
-  be updated to match.
+- Every write records who, as which role, what and when, with before and after.
+- `year` and `test_flag` are part of the key for all stored work.
+- A hall is a stable id; a placeholder is an event; a pair is two evids.
+- The role ids are the page's Working-as ids; a release that changes them
+  arrives with a `release-note.txt` line, and the login roles follow it.
+- The page's saved work is the shared store's copy: a browser holds unsaved
+  edits and nothing else that matters.
 
 ## Data model (a guess at the tables)
 
 All new tables are in the apply MySQL database and take the `p_` prefix.
 
-| Table | Holds |
-| --- | --- |
-| `p_users` | email, role id, last activity |
-| `p_login_tokens` | sha256 of a sign-in token, email, expiry, used at |
-| `p_sessions` | sha256 of the session id, email, role, CSRF token, expiry, seen |
-| `p_events` | year, test, day, hall id, start, length, evids, kind, version |
-| `p_overrides` | rule, subject, reason, state, chairs, timestamps |
-| `p_workflow` | state, flagged keys, version |
-| `p_marks` | app id, track, priority, decision, reviewed as-of |
-| `p_rejections` | app id, code, note, by, at, released at, writeback state |
-| `p_comments` | thread id, parent, anchor, body, mentions, status, edited |
-| `p_comment_reads` | thread id, user email, last read |
-| `p_match_slots` | slot/placeholder, hall id, start, length, version |
-| `p_versions` | year, note, snapshot, created by, at |
-| `p_uploads` | file name, rows, counts, by, at |
-| `p_changes` | seq, entity, id, op, version, actor, before, after, at |
+| Table | Holds | When |
+| --- | --- | --- |
+| `p_users` | email, main role, last activity | now |
+| `p_user_roles` | email, role | next |
+| `p_login_tokens` | sha256 of a sign-in token, email, expiry, used at | now |
+| `p_sessions` | sha256 of the session id, email, main role, CSRF token, expiry, seen | now |
+| `p_events` | year, test, day, hall id, start, length, evids, kind, note, version, deleted | next |
+| `p_overrides` | rule, subject, reason, state, by, version | next |
+| `p_marks` | evid, year, test (Not This Year) | next |
+| `p_workflow` | year, test, state, flagged, review, version | next |
+| `p_tags` | year, test, added, by, version | next |
+| `p_pairs` | year, test, list, version | next |
+| `p_audit` | seq, at, by, role, entity, id, op, before, after | next |
+| `p_comments` | thread, anchor, notes, open | later |
+| `p_versions` | year, note, snapshot, created by, at | later |
+| `p_uploads` | file name, rows, counts, by, at | later |
 
-`p_changes` is append-only; nothing else is.
+`p_audit` is append-only; nothing else is.
 
-## Assumptions this guess makes, and what would change it
+## Assumptions this draft makes, and what would change it
 
 - The sign-in link is single use and expires in 15 minutes; only its SHA-256 is
-  stored (`p_login_tokens`).  A link per address per minute.
-- A session row carries the role, so deleting a user or changing a role deletes
-  its sessions.  A session is honoured until it expires unless it is deleted;
-  there is no sliding renewal yet.
-- The shared committee password (`password_login`, on by default) is the interim
-  way in.  It signs in as `anonymous` at `FC`; the authorized-email page needs
-  an email account.  Turn it off once the accounts are in use.
-- The page keeps computing conflicts; the server stores overrides and the
-  workflow state.  No conflict endpoint is planned.
-- Track-level permissions (PERM-01) are still the page's client-side role
-  switch.  The roles exist in `p_users`, but the server does not check them
-  against a track yet; that comes with the write API.
-- Email (sign-in links, mentions, owner notices) goes out through the same SMTP
-  credentials as the PHP mailer.
-- The rejection release and the Application System writeback are early 2027, so
-  the endpoints above them are placeholders.
-- The polling interval, payload shapes and column lists are guesses; the
-  decisions, the routes' intent, the role ids and the `p_` naming are not.
+  stored.  One link per address per minute.
+- A session records the main role, so changing a person's roles or their main
+  role deletes their sessions.  A session is honoured until it expires unless it
+  is deleted; there is no sliding renewal yet.
+- The shared committee password is the interim way in; it signs in as
+  `anonymous` at `FC`.  Turn it off once every chair has an account.
+- One database account serves both the PHP application and this server; the
+  compensating controls are the three `p_` tables the auth code may name, the
+  hex literals every value is written as, and the nightly dump.
+- The page keeps the rules for which role changes which track, and the three
+  refusals; the server checks only shape, hall and session.  Moving the rules to
+  the server is a later increment.
+- Comments stay in the browser until their increment; the priority marks and
+  the selection work stay there until the selection endpoints.
+- The polling interval, the note and comment field names, and the upload
+  answer are guesses; the decisions above, the routes' intent, the role ids and
+  the `p_` naming are not.
