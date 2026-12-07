@@ -111,28 +111,40 @@ The full decision list is at the top of `server/API.md`.  The order to build it:
       live.  A sign-in starts on the main role; the page stops restoring the
       last role it remembered.
 - [ ] The store starts empty.  Tables: `p_events` (id from the server, a
-      temporary id mapped back, per-row version, tombstone, and the page's
-      `na`, `lk`, `l`, `fam`, `o`, `ap` carried unchanged), `p_overrides`
-      (keyed by the warning key, with `by`/`acc` as roles and `cross`,
-      `notified`, `pc`), `p_marks`, `p_workflow` (stage and flagged),
-      `p_review` (the set-aside events), `p_tags` (one row per evid) plus
+      temporary whole-number id mapped back, per-row version, tombstone, and
+      the page's `na`, `lk` (1/0), `l`, `fam`, `o`, `ap` (a list) carried
+      unchanged; `kind` is derived from `na`, never stored), `p_overrides`
+      (the page's whole row, keyed by the warning key, with `by`/`acc` as
+      roles and `cross`, `notified`, `pc`), `p_marks`, `p_workflow` (stage and
+      flagged), `p_review` (the set-aside event ids), `p_tags` (one row per
+      evid) plus
       `p_tag_added`, `p_pairs` (one row per pair), and `p_audit` (one row per
       write; its number is the change sequence).
-- [ ] `GET /api/v1/grid` returns the seq and the pieces; the page loads it once
-      and writes through on every change.  No polling yet.  `POST
-      /api/v1/events/batch` writes several events all-or-none, for the Dance
-      Performance lining-up, Undo of a multi-event step and Clear.
+- [ ] `GET /api/v1/grid` returns the seq and the pieces, every row whole plus
+      the derived `apmap`; the page loads it once and writes through on every
+      change.  No polling yet.  `POST /api/v1/events/batch` writes several
+      events and overrides all-or-none, for the Dance Performance lining-up,
+      Undo of a multi-event step, Clear, and a change with the overrides it
+      voids.
 - [ ] Validation is shape plus a hall id from the served `config.json`; no
       schedule rule, no track rule, no lock and no stage rule.  Writes carry
       `X-Neffa-Role`, which the server checks against the person's roles and
       records.
 - [ ] An event whose application changes is never deleted; the review list
-      records it, and the page computes the list at load as it does today.
+      holds its id, Put back removes the id, and Clear deletes those events and
+      empties the list in one batch.
+- [ ] A write that would change nothing is a no-op: 200, the current version,
+      no audit row, even with a stale `If-Match`.  Every open browser re-sends
+      state it changes on its own at load, and they must not fight over it.
 - [ ] The cut is disabled until versions are stored, so a lock and its snapshot
       arrive together.
 - [ ] The page needs a diff-and-save layer before any of this can write
       through: the page saves whole objects today and does not know which item
       changed.  Lynn's page PR comes first, against a stub server.
+- [ ] Override writes carry the page's whole row: `POST /overrides` with
+      `by`/`acc`/`cross`/`evs`/`notified`/`pc`, and an accept is a `PATCH`
+      carrying the new `acc`, `pc` and `notified`, because the server does not
+      hold the track rule.  `key` is unique per year and test.
 - [ ] Later increments: polling on `seq`, comments (fields to match
       `neffa_comments_v1`), priority marks and selection, versions and the cut,
       uploads, exports, change requests, the rejection release.

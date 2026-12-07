@@ -44,15 +44,21 @@ drafts.
     pairs, overrides, Not This Year marks and workflow state.
 14. Overrides, marks, the workflow state and the review list save one item at
     a time, and tags and pairs save one row per item.
-15. A batch call writes several events at once, all or none, so a cut, the
-    Dance Performance lining-up or an Undo is one request.
+15. A batch call writes several events and overrides at once, all or none, so
+    the Dance Performance lining-up, an Undo, or a change with the overrides it
+    voids is one request.
 16. An event is never deleted because its application changed; it keeps its
-    row and the shared review list records that it is set aside.
+    row and the review list holds its id.  Put back removes the id from the
+    list, and Clear deletes those events and empties the list in one batch.
 17. The track rule, the cut locks and the Program Chair-only stages stay in the
     page for this increment; a direct write could get round them, and the audit
     names whoever does.
 18. The cut waits for versions: until then the page disables it, so no cut's
     snapshot is taken without the versions table.
+19. A write that would leave a row exactly as it is succeeds as a no-op: 200
+    with the current version and no audit row, even when its `If-Match` is
+    stale.  The page changes some state on its own at load and at redraw, and
+    every open browser must not fight over it.
 
 **Corrections from Lynn's AI** (her repo, `docs/correspondence/api-needs.md`,
 2026-12-06)
@@ -83,6 +89,23 @@ same evening)
   list, which changes on its own.
 - The role ids and the page's Working-as list already agree; only the list's
   source changes.
+
+**From the third note** (her repo, `docs/correspondence/api-needs-3.md`, the
+same evening)
+
+- `ap` is a list of app ids in evid order (`["12668"]`), not an object; the
+  grid-wide `apmap` is derived, not stored per event.
+- The server cannot build an override from a key and a reason: the page works
+  out `by`, `acc`, `cross` and `notified`, so it sends the whole override, and
+  an accept is a `PATCH` carrying `acc`, `pc` and `notified`.
+- A temporary id is a positive whole number, never a string: warning keys
+  separate their parts with `-`, `.`, `/` and `:`.
+- The review list holds ids only; Clear deletes those events and empties the
+  list in one batch.
+- Pairs come back in the order they were made, and a pair posted the other way
+  round is a no-op.
+- A write that changes nothing is a no-op even with a stale `If-Match`, because
+  every open browser re-sends some state it changed on its own.
 
 Base URL:
 
@@ -383,7 +406,7 @@ grid object except comments and view settings:
 | Overrides | `neffa_grid_proto_v2.ov` | one row each |
 | Not This Year marks | `neffa_grid_proto_v2.rej` | one row per evid |
 | Workflow stage and flagged list | `neffa_grid_proto_v2.gst`, `flagged` | one row |
-| Review list | `neffa_grid_proto_v2.review` | one row, whole events |
+| Review list | `neffa_grid_proto_v2.review` | one row, the event ids |
 | Tags | `neffa_tags_v1` | one row per evid, plus the added names |
 | Pairs | `neffa_pairs_v1` | one row per pair |
 
@@ -398,17 +421,22 @@ and the selection work come with the selection endpoints.
 GET /api/v1/grid?year=2027&test=0
 200 {"seq": 1845,
      "events": [{"id": 41, "day": "S", "hallId": "h-01", "start": 870,
-                 "length": 60, "evids": ["T297b"], "kind": "event",
-                 "note": "", "version": 3, "deleted": false}],
+                 "length": 60, "evids": ["T297b"], "na": null, "note": "",
+                 "lk": 0, "l": [], "fam": false, "o": null, "ap": ["12668"],
+                 "version": 3, "deleted": false}],
      "overrides": [{"id": 9, "key": "04:12", "reason": "…", "by": "T",
                     "acc": ["T"], "cross": true, "evs": [41, 42],
                     "notified": ["P"], "pc": false, "version": 1}],
      "marks": {"T297b": true},
      "workflow": {"stage": 1, "stv": 4, "flagged": [], "version": 2},
-     "review": {"events": [], "version": 1},
+     "review": {"ids": [], "version": 1},
      "tags": {"added": ["late night"], "by": {"T297b": ["contra"]}},
-     "pairs": [{"a": "T297b", "b": "T441b"}]}
+     "pairs": [{"a": "T297b", "b": "T441b"}],
+     "apmap": {"T297b": "12668"}}
 ```
+
+Every row is returned whole.  `apmap` (the app id of every evid the work uses)
+is derived from the rows, not stored.
 
 The page loads this once when it opens.  It reloads to see another chair's
 work; polling comes in a later increment and will use `seq`.
@@ -418,8 +446,8 @@ work; polling comes in a later increment and will use `seq`.
 ```json
 {"id": 41, "year": 2027, "test": 0,
  "day": "S", "hallId": "h-01", "start": 870, "length": 60,
- "evids": ["T297b"], "kind": "event", "na": null, "note": "",
- "lk": null, "l": [], "fam": false, "o": null, "ap": {"T297b": 12668},
+ "evids": ["T297b"], "na": null, "note": "",
+ "lk": 0, "l": [], "fam": false, "o": null, "ap": ["12668"],
  "version": 3, "deleted": false,
  "updatedAt": "2026-12-06T20:11:00Z", "updatedBy": "chair@example.org",
  "updatedRole": "T"}
@@ -429,18 +457,21 @@ Six fields are renamed from what the page stores (`d`, `h`, `s`, `u`, `v`,
 `nt` become `day`, `hallId`, `start`, `length`, `evids`, `note`, and `rev` is
 `version`).  The rest are carried unchanged, so the page's diff layer can send
 and take rows almost as it holds them: `na` keeps the placeholder or block kind
-(`ph`, `set`, `strike`, `jam`), `lk` is a cut's lock, `l` the linked evids,
-`fam` a Dance Family placeholder, `o` the order inside a block, and `ap` the
-application id of each evid.
+(`ph`, `set`, `strike`, `jam`, or empty for an event), `lk` is `1` or `0` for a
+cut's lock, `l` the linked evids, `fam` a Dance Family placeholder, `o` the
+order inside a block, and `ap` the app id of each evid, in `evids` order and as
+strings.
 
-`start` is minutes after midnight; `kind` is `event`, `placeholder` or `block`.
-A hall is always its stable id (CFG-14); a placeholder or block row is an event
-like any other, which is why the matching slot list is gone.
+`kind` is not stored: it is derived from `na` (`ph` gives `placeholder`, `set`,
+`strike` or `jam` gives `block`, anything else gives `event`).  `start` is
+minutes after midnight.  A hall is always its stable id (CFG-14); a placeholder
+or block row is an event like any other, which is why the matching slot list is
+gone.
 
 | Method | Path | Body / headers | Answer |
 | --- | --- | --- | --- |
-| POST | `/api/v1/events` | the fields above without `id`, `version`, `deleted`, with its temporary id | `201 {"id": 42, "tmpId": "tmp-7f3", "version": 1}` |
-| POST | `/api/v1/events/batch` | `{"ops": [{"op": "create"\|"patch"\|"delete", …}]}`, each with its `If-Match` | all or none, `200 {"rows": [...]}` |
+| POST | `/api/v1/events` | the fields above without `id`, `version`, `deleted`, with its temporary id | `201 {"id": 42, "tmpId": 1000041, "version": 1}` |
+| POST | `/api/v1/events/batch` | `{"ops": [{"op": "create"\|"patch"\|"delete", …}]}` for events and overrides, each with its `If-Match` | all or none, `200 {"rows": [...]}` |
 | PATCH | `/api/v1/events/{id}` | the fields to change, `If-Match: "3"` | `200 {"version": 4}` |
 | DELETE | `/api/v1/events/{id}` | `If-Match: "4"` | `204`, row kept with `deleted: true`, version + 1 |
 | POST | `/api/v1/events/{id}/restore` | `If-Match: "5"` | `200 {"version": 6}` |
@@ -449,17 +480,24 @@ A stale `If-Match` is `409 {"error": "version_conflict", "message": "Someone
 else changed this event.", "row": {…the current row…}}`.  A write to a deleted
 row is `409` too, with the row, so the page can offer refresh or restore.
 
-The page sends a temporary id (`tmp-7f3`) on create; the answer carries it back
-beside the new id, and the page rewrites its Undo steps, override keys, flagged
-keys and comment anchors from that one answer.  The temporary id never reaches
-the store.
+The page sends a temporary id on create; the answer carries it back exactly,
+and the page rewrites its Undo steps, override keys, flagged keys and comment
+anchors from that one answer.  A temporary id is a positive whole number above
+every server id the page has seen, never a string: warning keys separate their
+parts with `-`, `.`, `/` and `:`, so a string id would be ambiguous, and the
+page already uses negative ids for the official events.  The temporary id never
+reaches the store.
 
-The batch call exists for the page's many-event actions: the Dance Performance
-lining-up, Undo of a step that touched several events, Clear, and Restore once
-versions land.  Either every operation in the batch applies or none does, so a
-half-finished step cannot exist.  The cut is not in this increment (decision
-18): the page disables it until versions are stored, so `lk` is carried for
-later and no snapshot is taken without its versions table.
+The batch call exists for the page's multi-row actions: the Dance Performance
+lining-up, Undo of a step that touched several events, Clear, and a change with
+the overrides it voids.  Either every operation applies or none does, so a
+half-finished step cannot exist.  A write that would leave a row exactly as it
+already is succeeds as a no-op (200, the current version, no audit row) even
+when its `If-Match` is stale: every open browser re-sends state it changed on
+its own at load (the lining-up, a dropped override, the set-aside list), and
+they must not fight over it.  The cut is not in this increment (decision 18):
+the page disables it until versions are stored, so `lk` is carried for later and
+no snapshot is taken without its versions table.
 
 ### Overrides
 
@@ -474,11 +512,17 @@ Performance rule, and it is not always a list of event ids.
 ```
 
 ```
-POST   /api/v1/overrides              {"key", "reason", "evs"} → 201 {"id", "version"}
-POST   /api/v1/overrides/{id}/accept  {"track"} → 200 {"version"}
-DELETE /api/v1/overrides/{id}         If-Match
+POST  /api/v1/overrides        the page's whole override → 201 {"id", "version"}
+PATCH /api/v1/overrides/{id}   {"acc", "pc", "notified"}, If-Match → 200 {"version"}
+DELETE /api/v1/overrides/{id}  If-Match
 ```
 
+The page works out `by`, `acc`, `cross` and `notified` when the override is
+made, and an accept by the Program Chair covers every track in the warning
+(`pc`), while an accept by the All Dance chair covers every dance track.  The
+server cannot work any of that out, so the page sends the whole row and the
+accept sends the new `acc`, `pc` and `notified`.  `key` is unique per year and
+test: two chairs who override the same warning get a `409`, not two rows.
 `by` and `acc` hold role codes, not emails; the audit row carries the email.  An
 override without a reason is refused (CC-31) as a shape check.
 
@@ -488,15 +532,15 @@ override without a reason is refused (CC-31) as a shape check.
 PUT    /api/v1/marks/{evid}   {"notThisYear": true} → 204
 DELETE /api/v1/marks/{evid}   → 204
 PUT    /api/v1/workflow       {"stage", "flagged"}, If-Match → 200 {"version"}
-PUT    /api/v1/review         {"events"}, If-Match → 200 {"version"}
+PUT    /api/v1/review         {"ids"}, If-Match → 200 {"version"}
 ```
 
 A mark is a row keyed by evid; the page's `rej` object is its map.  The stage is
 the page's number 0 to 3 with `stv` 4 beside it, and the flagged list travels
-with it because a cut changes both.  The review list is whole events set aside,
-and it changes on its own (at load, Set all aside, Put back, Clear), so it has
-its own row.  An event whose application changed is never deleted (decision
-16); it keeps its row and the review list records it.
+with it because a cut changes both.  The review list holds only the ids of the
+events set aside, so nothing is stored twice: Put back removes an id, and Clear
+deletes those events (tombstones) and empties the list in one batch.  An event
+whose application changed is never deleted (decision 16); it keeps its row.
 
 ### Tags and pairs
 
@@ -512,10 +556,11 @@ DELETE /api/v1/pairs/{a}/{b}
 
 Tags are one row of chair-added names and one row per application.  The
 preassigned tags stay derived from the data and are never stored.  A pair is two
-evids in the order they were matched; removing it works from either order, and
-adding the same pair twice is harmless.  These rows carry no `If-Match`: the
-worst a stale write can do is replace one application's tags, and the audit
-records it.
+evids in the order they were matched: the list comes back in the order the pairs
+were made (row id), and adding `{b, a}` when `{a, b}` exists is a no-op, so the
+order of the match survives.  Removing a pair works from either order.  These
+rows carry no `If-Match`: the worst a stale write can do is replace one
+application's tags, and the audit records it.
 
 ### What the server checks
 
@@ -670,11 +715,12 @@ Tabs, 17 fixed columns, no header, CRLF (EXP-01, EXP-05); the name starts with
 - The store holds the grid, overrides, Not This Year marks, workflow state, tags
   and pairs; comments, versions and uploads follow.
 - The server does not compute conflicts, counts or warnings; the page does.
-- Every write records who, as which role, what and when, with before and after.
+- Every write records who, as which role, what and when, with before and after;
+  a write that changes nothing is a no-op and records nothing.
 - `year` and `test_flag` are part of the key for all stored work.
 - A hall is a stable id; a placeholder is an event; a pair is two evids.
 - An event is never removed because its application changed; the review list
-  records it (decision 16).
+  holds its id (decision 16).
 - The cut waits for versions, so its locks and its snapshot arrive together
   (decision 18).
 - The role ids are the page's Working-as ids; a release that changes them
@@ -692,11 +738,11 @@ All new tables are in the apply MySQL database and take the `p_` prefix.
 | `p_user_roles` | email, role | next |
 | `p_login_tokens` | sha256 of a sign-in token, email, expiry, used at | now |
 | `p_sessions` | sha256 of the session id, email, main role, CSRF token, expiry, seen | now |
-| `p_events` | year, test, day, hall id, start, length, evids, kind, `na`, note, `lk`, `l`, `fam`, `o`, `ap`, version, deleted | next |
+| `p_events` | year, test, day, hall id, start, length, evids, `na`, note, `lk`, `l`, `fam`, `o`, `ap`, version, deleted (`kind` is derived, not stored) | next |
 | `p_overrides` | key, reason, by, acc, cross, evs, notified, pc, version | next |
 | `p_marks` | evid, year, test (Not This Year) | next |
 | `p_workflow` | year, test, stage, stv, flagged, version | next |
-| `p_review` | year, test, the set-aside events, version | next |
+| `p_review` | year, test, the ids of the set-aside events, version | next |
 | `p_tags` | one row per evid with its tags | next |
 | `p_tag_added` | year, test, the chair-added names | next |
 | `p_pairs` | year, test, a, b (one row per pair, matched order) | next |
