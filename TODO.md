@@ -107,14 +107,14 @@ one is not tied to the summer; do it when there is a quiet hour.
 The full decision list is at the top of `server/API.md`.  The order to build it:
 
 - [x] Role sets and the main role (done 2026-12-13; schema first, then code).
-- [ ] The store starts empty.  Tables: `p_events` (id from the server, a
-      temporary whole-number id mapped back, per-row version, tombstone, and
-      the page's `na`, `lk` (1/0), `l`, `fam`, `o`, `ap` (a list) carried
-      unchanged; `kind` is derived from `na`, never stored), `p_overrides`
-      (the page's whole row, keyed by the warning key, with `by`/`acc` as
-      roles and `cross`, `notified`, `pc`), `p_marks`, `p_workflow` (stage and
-      flagged), `p_review` (the set-aside event ids), `p_tags` (one row per
-      evid) plus
+- [x] Events are in the store (2026-12-13): `p_events` and `p_audit` from
+      `server/grid_schema.sql`, with `GET /api/v1/grid`, create, patch,
+      tombstone and restore, the no-op rule, the role header and the audit
+      sequence.  Applied on ai only; production waits for the flag work.
+- [ ] The companions next, on the same table: `p_overrides` (the page's whole
+      row, keyed by the warning key, with `by`/`acc` as roles and `cross`,
+      `notified`, `pc`), `p_marks`, `p_workflow` (stage and flagged),
+      `p_review` (the set-aside event ids), `p_tags` (one row per evid) plus
       `p_tag_added`, `p_pairs` (one row per pair), and `p_audit` (one row per
       write; its number is the change sequence).
 - [ ] `GET /api/v1/grid` returns the seq and the pieces, every row whole plus

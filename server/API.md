@@ -641,16 +641,22 @@ Implemented today:
 | GET | `/program.py/` | the page |
 | GET | `/program.py/user-guide.html` | the guide |
 | GET | `/program.py/digests.html` | the digests, when installed |
+| GET | `/api/v1/grid` | the year's stored events and the sequence number |
+| POST | `/api/v1/events` | create an event, with its temporary id mapped back |
+| PATCH/DELETE | `/api/v1/events/{id}` | change or tombstone one event, `If-Match` |
+| POST | `/api/v1/events/{id}/restore` | bring a tombstone back |
 | GET | `/data/…` | the read-only inputs above |
 | GET | `/version`, `/health` | version and liveness |
 | GET | `/program.py/apitest` | the developer console |
 
-Decided, in this order:
+Built so far, in this order:
 
-| Area | Paths |
-| --- | --- |
-| The page reading its role | `GET /api/v1/me` from the page, the Working-as list (the server half is done) |
-| The shared store | `GET /api/v1/grid`, events (and `/events/batch`), overrides, marks, workflow, review, tags, pairs |
+| Area | Paths | Status |
+| --- | --- | --- |
+| The page reading its role | `GET /api/v1/me` from the page | server half done; the page follows |
+| Events | `GET /api/v1/grid`, `POST /api/v1/events`, `PATCH`/`DELETE /events/{id}`, `POST /events/{id}/restore` | built and running on ai |
+| The companions | overrides, marks, workflow, review, tags, pairs | next |
+| The batch call | `POST /api/v1/events/batch` | next, with the companions |
 | The cut and versions | deferred together (decision 18): no cut until versions are stored |
 | Polling | `GET /api/v1/changes?since=`, after the store is in use |
 

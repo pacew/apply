@@ -20,6 +20,7 @@ if SERVER_DIR not in sys.path:
 import app
 import auth
 import auth_store
+import grid_store
 import live_data
 
 
@@ -58,6 +59,7 @@ class AppTests(unittest.TestCase):
                 stream,
             )
         app.STORE = auth_store.MemoryStore()
+        app.GRID_STORE = grid_store.MemoryGridStore()
         # The real table after auth_schema.sql: Lynn is the Program Chair and
         # Pace is admin, so both reach the authorized-email page.
         app.STORE.put_user("program@neffa.org", "A")
@@ -71,6 +73,7 @@ class AppTests(unittest.TestCase):
 
     def tearDown(self):
         app.STORE = None
+        app.GRID_STORE = None
         os.environ.pop("PROGRAM_HOME", None)
         self.temp.cleanup()
 
@@ -89,6 +92,8 @@ class AppTests(unittest.TestCase):
         token="",
         authorization="",
         csrf=None,
+        role="",
+        if_match="",
     ):
         if json_body is not None:
             body = json.dumps(json_body).encode("utf-8")
@@ -111,6 +116,8 @@ class AppTests(unittest.TestCase):
             "HTTP_X_NEFFA_TOKEN": token,
             "HTTP_X_NEFFA_CSRF": getattr(self, "csrf", "") if csrf is None else csrf,
             "HTTP_AUTHORIZATION": authorization,
+            "HTTP_X_NEFFA_ROLE": role,
+            "HTTP_IF_MATCH": if_match,
             "HTTPS": "on",
             "wsgi.url_scheme": "https",
             "SERVER_NAME": "apply.neffa.org",
@@ -841,6 +848,219 @@ class AppTests(unittest.TestCase):
         )
         self.assertEqual(status, "403 Forbidden")
         self.assertIn(b"another site", body)
+
+    # ------------------------------------------------------------- grid store
+
+    def chair_with_roles(self, roles=("T",), main=None):
+        main = main or roles[0]
+        app.STORE.put_roles("chair@example.org", list(roles), main)
+        return self.chair_session(main, "chair@example.org")
+
+    def created_event(self, cookie, csrf, **fields):
+        body = {
+            "day": "S",
+            "hallId": "h-01",
+            "start": 870,
+            "length": 60,
+            "evids": ["T297b"],
+            "tmpId": 1000041,
+        }
+        body.update(fields)
+        status, _, raw = self.call(
+            "POST",
+            "/api/v1/events",
+            json_body=body,
+            cookie=cookie,
+            csrf=csrf,
+            role=fields.pop("_role", "T"),
+        )
+        self.assertEqual(status, "201 Created", raw)
+        return json.loads(raw.decode("utf-8"))
+
+    def test_grid_needs_login(self):
+        status, _, _ = self.call("GET", "/api/v1/grid")
+        self.assertEqual(status, "401 Unauthorized")
+
+    def test_event_create_and_grid_read(self):
+        cookie, csrf = self.chair_with_roles()
+        created = self.created_event(cookie, csrf)
+        self.assertEqual(created["tmpId"], 1000041)
+        self.assertEqual(created["version"], 1)
+        status, _, raw = self.call(
+            "GET", "/api/v1/grid", query="year=2027&test=0", cookie=cookie
+        )
+        self.assertEqual(status, "200 OK")
+        grid = json.loads(raw.decode("utf-8"))
+        self.assertEqual(grid["seq"], 1)
+        self.assertEqual(len(grid["events"]), 1)
+        row = grid["events"][0]
+        self.assertEqual(row["id"], created["id"])
+        self.assertEqual(row["hallId"], "h-01")
+        self.assertEqual(row["evids"], ["T297b"])
+        self.assertEqual(row["version"], 1)
+
+    def test_a_patch_takes_the_version_and_a_stale_one_is_refused(self):
+        cookie, csrf = self.chair_with_roles()
+        created = self.created_event(cookie, csrf)
+        status, _, raw = self.call(
+            "PATCH",
+            "/api/v1/events/%d" % created["id"],
+            json_body={"start": 900},
+            cookie=cookie,
+            csrf=csrf,
+            role="T",
+            if_match="1",
+        )
+        self.assertEqual(status, "200 OK", raw)
+        self.assertEqual(json.loads(raw.decode("utf-8"))["version"], 2)
+        status, _, raw = self.call(
+            "PATCH",
+            "/api/v1/events/%d" % created["id"],
+            json_body={"start": 930},
+            cookie=cookie,
+            csrf=csrf,
+            role="T",
+            if_match="1",
+        )
+        self.assertEqual(status, "409 Conflict")
+        self.assertIn("version_conflict", raw.decode("utf-8"))
+
+    def test_a_write_that_changes_nothing_is_a_no_op(self):
+        cookie, csrf = self.chair_with_roles()
+        created = self.created_event(cookie, csrf)
+        self.call(
+            "PATCH",
+            "/api/v1/events/%d" % created["id"],
+            json_body={"start": 900},
+            cookie=cookie,
+            csrf=csrf,
+            role="T",
+            if_match="1",
+        )
+        # Same start, stale If-Match: no row change, no audit row, version 2.
+        status, _, raw = self.call(
+            "PATCH",
+            "/api/v1/events/%d" % created["id"],
+            json_body={"start": 900},
+            cookie=cookie,
+            csrf=csrf,
+            role="T",
+            if_match="1",
+        )
+        self.assertEqual(status, "200 OK", raw)
+        self.assertEqual(json.loads(raw.decode("utf-8"))["version"], 2)
+        _, _, raw = self.call(
+            "GET", "/api/v1/grid", query="year=2027&test=0", cookie=cookie
+        )
+        self.assertEqual(json.loads(raw.decode("utf-8"))["seq"], 2)
+
+    def test_delete_is_a_tombstone_and_restore_brings_it_back(self):
+        cookie, csrf = self.chair_with_roles()
+        created = self.created_event(cookie, csrf)
+        status, _, _ = self.call(
+            "DELETE",
+            "/api/v1/events/%d" % created["id"],
+            cookie=cookie,
+            csrf=csrf,
+            role="T",
+            if_match="1",
+        )
+        self.assertEqual(status, "204 No Content")
+        _, _, raw = self.call(
+            "GET", "/api/v1/grid", query="year=2027&test=0", cookie=cookie
+        )
+        self.assertEqual(json.loads(raw.decode("utf-8"))["events"], [])
+        status, _, raw = self.call(
+            "POST",
+            "/api/v1/events/%d/restore" % created["id"],
+            json_body={},
+            cookie=cookie,
+            csrf=csrf,
+            role="T",
+            if_match="2",
+        )
+        self.assertEqual(status, "200 OK", raw)
+        self.assertEqual(json.loads(raw.decode("utf-8"))["version"], 3)
+
+    def test_a_read_only_role_cannot_write(self):
+        cookie, csrf = self.chair_with_roles()
+        status, _, raw = self.call(
+            "POST",
+            "/api/v1/events",
+            json_body={"day": "S", "hallId": "h-01", "start": 870, "length": 60, "evids": ["T297b"]},
+            cookie=cookie,
+            csrf=csrf,
+            role="FC",
+        )
+        self.assertEqual(status, "403 Forbidden")
+        self.assertIn("read_only", raw.decode("utf-8"))
+
+    def test_a_role_the_person_does_not_hold_is_refused(self):
+        cookie, csrf = self.chair_with_roles()
+        status, _, raw = self.call(
+            "POST",
+            "/api/v1/events",
+            json_body={"day": "S", "hallId": "h-01", "start": 870, "length": 60, "evids": ["T297b"]},
+            cookie=cookie,
+            csrf=csrf,
+            role="P",
+        )
+        self.assertEqual(status, "403 Forbidden")
+        self.assertIn("role_not_held", raw.decode("utf-8"))
+
+    def test_a_write_needs_the_role_header(self):
+        cookie, csrf = self.chair_with_roles()
+        status, _, raw = self.call(
+            "POST",
+            "/api/v1/events",
+            json_body={"day": "S", "hallId": "h-01", "start": 870, "length": 60, "evids": ["T297b"]},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertEqual(status, "400 Bad Request")
+
+    def test_an_event_is_checked(self):
+        cookie, csrf = self.chair_with_roles()
+        for body in (
+            {"day": "X", "hallId": "h-01", "start": 870, "length": 60, "evids": ["T297b"]},
+            {"day": "S", "hallId": "h-01", "start": "morning", "length": 60, "evids": ["T297b"]},
+            {"day": "S", "hallId": "h-01", "start": 870, "length": 60, "evids": []},
+            {"day": "S", "hallId": "h-01", "start": 870, "length": 60, "evids": ["a", "b", "c"]},
+        ):
+            status, _, _ = self.call(
+                "POST", "/api/v1/events", json_body=body, cookie=cookie, csrf=csrf, role="T"
+            )
+            self.assertEqual(status, "422 Unprocessable Entity", body)
+
+    def test_the_hall_must_be_in_the_settings(self):
+        with open(os.path.join(self.home, "web", "config.json"), "w") as stream:
+            stream.write(
+                '{"format":"config.json v1","halls":[{"id":"h-01","name":"Trade Center West"}]}'
+            )
+        cookie, csrf = self.chair_with_roles()
+        status, _, _ = self.call(
+            "POST",
+            "/api/v1/events",
+            json_body={"day": "S", "hallId": "h-99", "start": 870, "length": 60, "evids": ["T297b"]},
+            cookie=cookie,
+            csrf=csrf,
+            role="T",
+        )
+        self.assertEqual(status, "422 Unprocessable Entity")
+        self.created_event(cookie, csrf, hallId="h-01")
+
+    def test_a_grid_write_needs_the_csrf_token(self):
+        cookie, csrf = self.chair_with_roles()
+        status, _, raw = self.call(
+            "POST",
+            "/api/v1/events",
+            json_body={"day": "S", "hallId": "h-01", "start": 870, "length": 60, "evids": ["T297b"]},
+            cookie=cookie,
+            csrf="wrong",
+            role="T",
+        )
+        self.assertEqual(status, "403 Forbidden")
+        self.assertIn("csrf_failed", raw.decode("utf-8"))
 
     # ----------------------------------------------------------------- admin
 

@@ -49,6 +49,7 @@ from wsgiref.handlers import CGIHandler
 
 import auth
 import auth_store
+import grid_store
 import live_data
 import mail
 import settings
@@ -63,6 +64,11 @@ STORE = None
 
 UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 CSRF_EXEMPT = ("/login", "/api/v1/login")
+
+# The grid store, replaced by a MemoryGridStore in the tests.
+GRID_STORE = None
+EVENT_PATH = re.compile(r"^/api/v1/events(?:/(\d+))?(/restore)?/?$")
+READ_ONLY_ROLES = ("FC", "FAM")
 
 # HTML files that sit beside the page and are served the same way.  The build
 # writes the user guide (PLAT-24) and the weekly digests (PLAT-15) there; the
@@ -800,6 +806,205 @@ def _handle_api_me(environ, start_response, cfg):
     )
 
 
+# ------------------------------------------------------------------ grid store
+
+def _grid_store(cfg):
+    if GRID_STORE is not None:
+        return GRID_STORE
+    return grid_store.for_config(cfg)
+
+
+def _hall_ids(cfg):
+    """The halls in the served config, or None when the file leaves them out.
+
+    A short config.json keeps the page's built-in halls, which the server cannot
+    read, so an id of the right shape is accepted then.
+    """
+    try:
+        data = json.loads(Path(cfg["web_config"]).read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError):
+        return None
+    halls = data.get("halls") if isinstance(data, dict) else None
+    if not isinstance(halls, list) or not halls:
+        return None
+    ids = set()
+    for hall in halls:
+        if isinstance(hall, dict) and (hall.get("id") or hall.get("name")):
+            ids.add(hall.get("id") or hall.get("name"))
+    return ids or None
+
+
+def _check_hall(cfg, body):
+    hall = body.get("hallId")
+    if not hall:
+        return
+    ids = _hall_ids(cfg)
+    if ids is not None and hall not in ids:
+        raise grid_store.Invalid("that hall is not in the settings.")
+
+
+def _grid_place(environ, cfg):
+    values = _query(environ)
+    try:
+        year = int(_first(values, "year", str(cfg["year"])))
+    except (TypeError, ValueError):
+        raise grid_store.Invalid("year must be a whole number.")
+    if year not in cfg["years"]:
+        raise grid_store.Invalid("that year is not in the settings.")
+    test = 1 if str(_first(values, "test", "0")).lower() in ("1", "test", "true") else 0
+    return year, test
+
+
+def _grid_write_session(environ, cfg, start_response):
+    """The session and the role, or the response that refuses the write."""
+    session = _current_session(environ, cfg)
+    if not session:
+        return None, None, _json_response(
+            start_response, "401 Unauthorized", {"error": "not_signed_in"}
+        )
+    role = (environ.get("HTTP_X_NEFFA_ROLE") or "").strip()
+    if not role:
+        return None, None, _json_response(
+            start_response,
+            "400 Bad Request",
+            {"error": "bad_request", "message": "Send X-Neffa-Role."},
+        )
+    if not auth_store.assignable(role):
+        return None, None, _json_response(
+            start_response,
+            "403 Forbidden",
+            {"error": "role_not_held", "message": "That is not a role you hold."},
+        )
+    if role in READ_ONLY_ROLES:
+        return None, None, _json_response(
+            start_response,
+            "403 Forbidden",
+            {"error": "read_only", "message": "This account is read-only."},
+        )
+    if not auth_store.may_admin(session["level"]):
+        try:
+            user = _store(cfg).get_user(session["email"])
+        except auth_store.StoreError:
+            return None, None, _json_response(
+                start_response,
+                "503 Service Unavailable",
+                {"error": "store_unavailable"},
+            )
+        if not user or role not in user["roles"]:
+            return None, None, _json_response(
+                start_response,
+                "403 Forbidden",
+                {"error": "role_not_held", "message": "That is not a role you hold."},
+            )
+    return session, role, None
+
+
+def _expect_version(environ, body):
+    raw = str(environ.get("HTTP_IF_MATCH") or "").strip().strip('"')
+    if not raw and isinstance(body, dict):
+        raw = body.get("version", "")
+    if raw in ("", None):
+        raise grid_store.Invalid("a version is required; send If-Match.")
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise grid_store.Invalid("If-Match must be a whole number.")
+
+
+def _grid_store_refused(start_response, exc):
+    if isinstance(exc, grid_store.Invalid):
+        return _json_response(
+            start_response,
+            "422 Unprocessable Entity",
+            {"error": "invalid", "message": exc.message},
+        )
+    if isinstance(exc, grid_store.NotFound):
+        return _json_response(
+            start_response, "404 Not Found", {"error": "not_found"}
+        )
+    if isinstance(exc, grid_store.Conflict):
+        return _json_response(
+            start_response,
+            "409 Conflict",
+            {
+                "error": "version_conflict",
+                "message": "Someone else changed this event.",
+                "row": exc.row,
+            },
+        )
+    return _json_response(
+        start_response, "503 Service Unavailable", {"error": "store_unavailable"}
+    )
+
+
+def _handle_grid(environ, start_response, cfg, method):
+    """The year's work in one read."""
+    if method != "GET":
+        return _text(start_response, "405 Method Not Allowed", "Use GET.")
+    try:
+        year, test = _grid_place(environ, cfg)
+        data = _grid_store(cfg).grid(year, test)
+    except grid_store.Invalid as exc:
+        return _grid_store_refused(start_response, exc)
+    except auth_store.StoreError as exc:
+        live_data.log("grid read failed: %s" % exc)
+        return _grid_store_refused(start_response, exc)
+    return _json_response(start_response, "200 OK", data)
+
+
+def _handle_events(environ, start_response, cfg, method):
+    """Create, change, remove or restore one event."""
+    match = EVENT_PATH.match(environ.get("PATH_INFO", "") or "")
+    if not match:
+        return _text(start_response, "404 Not Found", "Not found.")
+    event_id = int(match.group(1)) if match.group(1) else None
+    restoring = bool(match.group(2))
+    body = _json_body(environ)
+    session, role, refused = _grid_write_session(environ, cfg, start_response)
+    if refused is not None:
+        return refused
+    try:
+        _check_hall(cfg, body)
+        if method == "POST" and event_id is None:
+            year, test = _grid_place(environ, cfg)
+            result = _grid_store(cfg).create_event(
+                year, test, body, session["email"], role, body.get("tmpId")
+            )
+            return _json_response(start_response, "201 Created", result)
+        if method == "POST" and restoring:
+            expect = _expect_version(environ, body)
+            return _json_response(
+                start_response,
+                "200 OK",
+                _grid_store(cfg).restore_event(
+                    event_id, expect, session["email"], role
+                ),
+            )
+        if method == "PATCH" and event_id is not None:
+            expect = _expect_version(environ, body)
+            return _json_response(
+                start_response,
+                "200 OK",
+                _grid_store(cfg).patch_event(event_id, body, expect, session["email"], role),
+            )
+        if method == "DELETE" and event_id is not None:
+            expect = _expect_version(environ, body)
+            _grid_store(cfg).delete_event(event_id, expect, session["email"], role)
+            return _response(
+                start_response,
+                "204 No Content",
+                b"",
+                "application/json; charset=utf-8",
+                [("Cache-Control", "no-store")],
+            )
+        return _text(start_response, "405 Method Not Allowed", "Use POST, PATCH or DELETE.")
+    except (grid_store.Invalid, grid_store.NotFound, grid_store.Conflict) as exc:
+        return _grid_store_refused(start_response, exc)
+    except auth_store.StoreError as exc:
+        live_data.log("grid write failed: %s" % exc)
+        return _grid_store_refused(start_response, exc)
+
+
 # -------------------------------------------------------------------- admin
 
 def _role_options(current=None, *, placeholder=False) -> str:
@@ -1475,6 +1680,12 @@ def _dispatch(environ, start_response):
                 _base_path(environ) + "login?next=" + quote(next_path),
             )
         return _text(start_response, "401 Unauthorized", "Sign in first.")
+
+    if path == "/api/v1/grid":
+        return _handle_grid(environ, start_response, cfg, method)
+
+    if path in ("/api/v1/events", "/api/v1/events/") or path.startswith("/api/v1/events/"):
+        return _handle_events(environ, start_response, cfg, method)
 
     if path in ("/", "/index.html"):
         return _handle_root(environ, start_response, cfg)

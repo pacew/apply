@@ -34,7 +34,8 @@ The JSON contract for Lynn's AI is in [`API.md`](API.md).
 | `/program.py/digests.html` | the weekly digests, when the build made them |
 | `/program.py/login` | the email sign-in form; `?token=` completes a link |
 | `/program.py/api/v1/login` | password → session (development fallback only) |
-| `/program.py/api/v1/me` | email, level, CSRF token and selected workspace |
+| `/program.py/api/v1/me` | email, main role, roles, CSRF token and selected workspace |
+| `/program.py/api/v1/grid` | the year's stored work: events, their sequence number |
 | `/program.py/admin/users` | add or remove an address, choose its roles and its main role (admin or Program Chair) |
 | `/program.py/settings` | festival year and test/production choice |
 | `/program.py/api/v1/settings` | JSON version of the same |
@@ -51,6 +52,30 @@ The JSON contract for Lynn's AI is in [`API.md`](API.md).
 The page finds `data/` beside itself, so the relative URL works without a
 `<base>` tag.  `Data as of` in the page title comes from the `Last-Modified`
 header of the newest data file.
+
+## The shared store (D3, first increment)
+
+The store is a new set of `p_` tables in the apply database; `grid_schema.sql`
+creates them.  The first cut holds the events and their audit rows:
+
+```
+GET  /api/v1/grid?year=2027&test=0     the events, the seq, empty companions
+POST /api/v1/events                    create; the page sends a temporary id
+PATCH /api/v1/events/{id}              If-Match names the version read
+DELETE /api/v1/events/{id}             a tombstone; the row stays
+POST /api/v1/events/{id}/restore       bring a tombstone back
+```
+
+Every write carries `X-Neffa-Role` and must name a role the person holds; `FC`
+and `FAM` may not write.  A write that would change nothing is a no-op: it
+returns the current version and writes no audit row, which is what keeps every
+open browser from fighting over the state it changes on its own at load.  A
+stale `If-Match` on a real change is `409` with the current row.  Every real
+write leaves one `p_audit` row, and the audit number is the `seq` the page
+reads; that is the sequence polling will use later.
+
+The companions (overrides, marks, workflow, review, tags, pairs) and the batch
+call come next, as `API.md` describes.  The page does not call any of this yet.
 
 ## Auth (D2)
 

@@ -10,9 +10,9 @@ Run from the repository root:
 
     python3 -m pytest tests/test_file_permissions.py
 
-The check covers every regular file under the repository.  ``.git`` and the
-tool caches are skipped: they are generated, not part of the working tree, and
-their modes belong to the tool.
+The check covers every regular file under the repository.  ``.git``, the
+tool caches and ``__pycache__`` are skipped: they are generated, not part of the
+working tree, and their modes belong to the tool.
 """
 
 import os
@@ -20,7 +20,7 @@ import stat
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_DIRS = {".git", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
+SKIP_DIRS = {".git", ".pytest_cache", ".mypy_cache", ".ruff_cache", "__pycache__"}
 
 
 def _files():
