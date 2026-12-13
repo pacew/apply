@@ -68,7 +68,8 @@ CSRF_EXEMPT = ("/login", "/api/v1/login")
 # The grid store, replaced by a MemoryGridStore in the tests.
 GRID_STORE = None
 EVENT_PATH = re.compile(r"^/api/v1/events(?:/(\d+))?(/restore)?/?$")
-# The retired "user" level is the shared password's placeholder: read-only.
+# The old "user" level is what the shared password signed in as before the
+# chair roles; the password itself stays until every chair has an account.
 READ_ONLY_ROLES = ("FC", "FAM", "user")
 
 # HTML files that sit beside the page and are served the same way.  The build
@@ -1042,7 +1043,7 @@ def _handle_events(environ, start_response, cfg, method):
 def _role_options(current=None, *, placeholder=False) -> str:
     """The role picker: the page's Working-as roles, then admin.
 
-    A row whose level is the retired "user" keeps a selected option of its own,
+    A row whose level is the old "user" keeps a selected option of its own,
     so the table never claims a role the database does not hold.
     """
     e = html.escape

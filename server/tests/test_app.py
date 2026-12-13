@@ -68,7 +68,7 @@ class AppTests(unittest.TestCase):
         app.STORE.put_user("program@neffa.org", "A")
         app.STORE.put_user("pace.willisson@gmail.com", "admin")
         # The shared committee password signs in as this read-only account at
-        # the retired level, so an unmigrated row still has a test.
+        # the old level, so an unmigrated row still has a test.
         app.STORE.put_user("anonymous", "user")
         _status, _headers, self.cookie = self.login()
         _status, _headers, body = self.call("GET", "/api/v1/me", cookie=self.cookie)
@@ -1252,11 +1252,11 @@ class AppTests(unittest.TestCase):
         # Lynn's row starts on her own role, not on the first option.
         self.assertIn("<option value='A' selected>", text)
 
-    def test_retired_user_level_is_shown_but_not_offered(self):
+    def test_old_user_level_is_shown_but_not_offered(self):
         cookie, _ = self.admin_session()
         _, _, body = self.call("GET", "/admin/users", cookie=cookie)
         text = body.decode("utf-8")
-        # The row keeps the retired level as its main role, but no role
+        # The row keeps the old level as its main role, but no role
         # checkbox offers it, so saving the row means choosing a real role.
         self.assertIn("<code>user</code>", text)
         self.assertIn("<option value='user' selected>", text)

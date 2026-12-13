@@ -75,8 +75,8 @@ one is not tied to the summer; do it when there is a quiet hour.
       `password_login: false` in the program `config.json` so the shared
       password no longer signs in.  The `anonymous` row can stay or be removed.
 - [ ] The shared password signs in as `anonymous` at the read-only `FC` level,
-      so it cannot reach `/program.py/admin/users`; confirm that is enough for
-      the pilot, then retire it.
+      so it cannot reach `/program.py/admin/users`.  It stays on until every
+      chair has created an account; only then turn `password_login` off.
 - [ ] A schema change goes out in this order: the code first, then
       `server/auth_schema.sql`.  The old code refuses to start a session at a
       level it does not know, so a row updated before the deploy turns that

@@ -174,9 +174,11 @@ She starts as `P`, sees P's applications and events, and may switch to `AD` to
 work on all three dance tracks, or to `FC` to look at everything read-only.
 
 `p_users` is seeded with `program@neffa.org` (`A`), `pace.willisson@gmail.com`
-(`admin`) and the shared read-only account `anonymous` (`FC`).  The retired
-level `user` is still accepted on an old row so a restored dump cannot break a
-sign-in, but it is never offered.
+(`admin`) and the shared read-only account `anonymous` (`FC`).  The shared
+committee password stays until every chair has an account (`password_login`);
+it signs in as `anonymous` at `FC`.  The old level `user`, which the password
+signed in as before the chair roles, is still accepted on a row restored from an
+older dump, and it is never offered.
 
 `GET /program.py/login` is a small Python page: an email box and a Login
 button, with the shared committee password form below it while the accounts are

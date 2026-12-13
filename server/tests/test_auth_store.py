@@ -65,7 +65,7 @@ class RoleTests(unittest.TestCase):
             self.assertTrue(auth_store.valid_level(level))
             self.assertTrue(auth_store.assignable(level))
 
-    def test_the_retired_level_is_valid_but_not_offered(self):
+    def test_the_old_level_is_valid_but_not_offered(self):
         self.assertTrue(auth_store.valid_level("user"))
         self.assertFalse(auth_store.assignable("user"))
 
@@ -86,7 +86,7 @@ class RoleTests(unittest.TestCase):
             self.assertEqual(auth_store.role_label(level), label)
             self.assertTrue(label.strip())
         self.assertEqual(
-            auth_store.role_label("user"), "retired shared-password level"
+            auth_store.role_label("user"), "old shared-password level"
         )
         self.assertEqual(auth_store.role_label("root"), "root")
 
@@ -119,7 +119,7 @@ class RoleSetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             auth_store.clean_roles(["root"])
 
-    def test_the_retired_level_cannot_be_combined(self):
+    def test_the_old_level_cannot_be_combined(self):
         self.assertEqual(auth_store.clean_roles(["user"]), ["user"])
         self.assertEqual(auth_store.clean_roles(["user", "T"]), ["T", "FC"])
 

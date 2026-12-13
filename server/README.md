@@ -397,11 +397,11 @@ the owner but not by the group and the world.  The DSH file tools create mode
   chairs, `AD` the All Dance chair, `FC` and `FAM` read-only), plus `admin`.
   `admin` and `A` both reach `/program.py/admin/users`, where each row has a
   checkbox per role and a main role; a change signs that person out of every
-  browser.  The retired `user` level is still accepted on an old row so a
-  sign-in cannot break.  The shared committee password is the interim way in
-  (`password_login`, default on); it signs in as `anonymous` at level `FC`, so
-  it cannot reach the authorized-email page.  Turn it off when the accounts are
-  in use.
+  browser.  The old level `user`, which the shared password signed in as before
+  the chair roles, is still accepted on a row restored from an older dump.  The
+  shared committee password is the interim way in (`password_login`, default
+  on) and stays until every chair has an account; it signs in as `anonymous` at
+  level `FC`, so it cannot reach the authorized-email page.
 - A person holds several roles in `p_user_roles`, and the role in
   `p_users.access_level` is the main one: the role a sign-in starts on.  A
   chair role is always held with `FC`, so the read-only All Tracks view stays

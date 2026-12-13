@@ -36,9 +36,11 @@ LOGIN_LINK_COOLDOWN = 60             # one link per address per minute
 #   FC    All Tracks (read-only)
 #   FAM   Family chair (read-only, all tracks)
 #
-# "admin" is the system role that also edits this list.  "user" is the retired
-# placeholder level of the shared committee password: it is accepted on an old
-# row so a sign-in cannot break, but it is never offered.
+# "admin" is the system role that also edits this list.  "user" is the level the
+# shared committee password signed in as before the chair roles; it is still
+# accepted on an old row so a restored dump cannot break a sign-in, and it is
+# never offered.  The password itself stays (password_login) until every chair
+# has an account.
 ROLES = (
     ("A", "Program Chair (all tracks)"),
     ("T", "Contra & square chair"),
@@ -76,7 +78,7 @@ def may_admin(level) -> bool:
 
 
 def assignable(level) -> bool:
-    """A level the admin page offers.  The retired "user" is not one."""
+    """A level the admin page offers.  The old "user" is not one."""
     return any(level_id == level for level_id, _label in ROLES)
 
 
@@ -86,7 +88,7 @@ def role_label(level) -> str:
         if level_id == level:
             return label
     if level == "user":
-        return "retired shared-password level"
+        return "old shared-password level"
     return str(level)
 
 
@@ -131,7 +133,7 @@ def clean_roles(values):
     if any(role in CHAIR_ROLES for role in roles) and "FC" not in roles:
         roles.append("FC")
     if "user" in roles and len(roles) > 1:
-        # The retired level cannot be combined with a real role.
+        # The old level cannot be combined with a real role.
         roles = [role for role in roles if role != "user"]
     return roles
 
