@@ -42,7 +42,8 @@ create table if not exists p_sessions (
 --
 -- The access levels are the page's own "Working as" identifiers (see ROLES in
 -- auth_store.py): A is the Program Chair, T/P/R/J/F/M are the track chairs, AD
--- is the All Dance chair, and FC and FAM are read-only.  program@neffa.org
+-- is the All Dance chair, and FC and FAM are read-only.  A chair role is held
+-- with FC, so the read-only All Tracks view stays available.  program@neffa.org
 -- belongs to Lynn, the Program Chair.
 insert ignore into p_users (email, access_level)
 values ('program@neffa.org', 'A'),
@@ -56,3 +57,18 @@ update p_users set access_level = 'A'
   where email = 'program@neffa.org' and access_level = 'admin';
 update p_users set access_level = 'FC'
   where email = 'anonymous' and access_level = 'user';
+
+-- A person may hold several roles (decided 2026-12-06).  The role in
+-- p_users.access_level is the main one: the role a sign-in starts on.  Every
+-- chair role is normally held with FC, and AD only with a dance track role;
+-- the server checks both when a change is saved.
+create table if not exists p_user_roles (
+  email varchar(255) not null,
+  role  varchar(16)  not null,
+  primary key (email, role)
+) engine=InnoDB default charset=utf8mb3;
+
+-- A database seeded before the role set holds one role per row: make it that
+-- person's only role.  Re-running this file is harmless.
+insert ignore into p_user_roles (email, role)
+select email, access_level from p_users;

@@ -83,13 +83,12 @@ one is not tied to the summer; do it when there is a quiet hour.
       person's sign-in into a 500.  (The chair-role migration went out this way
       on production on 2026-12-02: `program@neffa.org` is now `A` and
       `anonymous` is `FC`.)
-- [ ] Roles become a set per person (decided 2026-12-06, see `API.md`): add
-      `p_user_roles`, keep `p_users.access_level` as the main role, give the
-      authorized-email page a checkbox per role plus a main-role choice, and
-      have `/api/v1/me` return `level` and `roles`.  `AD` is only ever held
-      with a dance track role, and every chair role is held with `FC` so the
-      read-only All Tracks view stays available.  Changing either the roles or
-      the main role deletes that person's sessions.
+- [x] Roles are a set per person (2026-12-06, see `API.md`): `p_user_roles`,
+      `p_users.access_level` as the main role, the authorized-email page with a
+      checkbox per role and a main-role choice, and `/api/v1/me` returning
+      `level` and `roles`.  `AD` only with a dance track role, `FC` with every
+      chair role, and a role or main-role change deletes that person's
+      sessions.  **Deploy order for this change is schema first, then code.**
 - [ ] The page builds Working as from `/api/v1/me`'s `roles`, starts on the
       main role, and offers every role to `A` and `admin`; it falls back to
       today's behaviour when the endpoint is missing or answers 401.
@@ -107,9 +106,7 @@ one is not tied to the summer; do it when there is a quiet hour.
 
 The full decision list is at the top of `server/API.md`.  The order to build it:
 
-- [ ] Role sets and the main role first, because they touch what is already
-      live.  A sign-in starts on the main role; the page stops restoring the
-      last role it remembered.
+- [x] Role sets and the main role (done 2026-12-13; schema first, then code).
 - [ ] The store starts empty.  Tables: `p_events` (id from the server, a
       temporary whole-number id mapped back, per-row version, tombstone, and
       the page's `na`, `lk` (1/0), `l`, `fam`, `o`, `ap` (a list) carried

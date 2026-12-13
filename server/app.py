@@ -167,22 +167,31 @@ def _query(environ) -> dict:
     return parse_qs(environ.get("QUERY_STRING", ""), keep_blank_values=True)
 
 
-def _read_form(environ) -> dict:
-    # The CSRF guard and the handler may both want the form; read it once.
-    if "neffa.form" in environ:
-        return environ["neffa.form"]
+def _read_form_values(environ) -> dict:
+    """Every value of every field; a form may repeat a name, as roles does."""
+    if "neffa.form_values" in environ:
+        return environ["neffa.form_values"]
     try:
         length = int(environ.get("CONTENT_LENGTH") or 0)
     except (TypeError, ValueError):
         length = 0
     if length <= 0 or length > MAX_FORM_BYTES:
-        environ["neffa.form"] = {}
+        environ["neffa.form_values"] = {}
         return {}
     raw = environ["wsgi.input"].read(length)
     try:
         values = parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
     except (UnicodeDecodeError, ValueError):
         values = {}
+    environ["neffa.form_values"] = values
+    return values
+
+
+def _read_form(environ) -> dict:
+    # The CSRF guard and the handler may both want the form; read it once.
+    if "neffa.form" in environ:
+        return environ["neffa.form"]
+    values = _read_form_values(environ)
     form = {key: item[0] for key, item in values.items() if item}
     environ["neffa.form"] = form
     return form
@@ -748,6 +757,24 @@ def _handle_api_login(environ, start_response, cfg, method: str):
     )
 
 
+def _session_roles(cfg, session) -> list:
+    """What the page may offer in Working as (decided 2026-12-06).
+
+    The person's own roles, main role first; every role for A and admin.
+    """
+    if auth_store.may_admin(session["level"]):
+        return [role for role, _label in auth_store.ROLES]
+    try:
+        user = _store(cfg).get_user(session["email"])
+    except auth_store.StoreError:
+        user = None
+    roles = list(user["roles"]) if user else [session["level"]]
+    if session["level"] in roles:
+        roles.remove(session["level"])
+        roles.insert(0, session["level"])
+    return roles
+
+
 def _handle_api_me(environ, start_response, cfg):
     """Who am I, and which workspace is this browser using?"""
     session = _current_session(environ, cfg)
@@ -763,6 +790,7 @@ def _handle_api_me(environ, start_response, cfg):
         {
             "email": session["email"],
             "level": session["level"],
+            "roles": _session_roles(cfg, session),
             "csrf": session["csrf"],
             "year": state["year"],
             "apply": state["apply"],
@@ -800,6 +828,35 @@ def _role_options(current=None, *, placeholder=False) -> str:
     return "".join(options)
 
 
+def _role_checks(roles, main, who) -> str:
+    """A checkbox per role, with the main role marked."""
+    e = html.escape
+    boxes = []
+    for level, label in auth_store.ROLES:
+        checked = " checked" if level in roles else ""
+        boxes.append(
+            "<label><input type='checkbox' name='roles' value='%s'%s>"
+            "<code>%s</code> %s</label>"
+            % (e(level), checked, e(level), e(label))
+        )
+    return "<div class='roles' role='group' aria-label='Roles for %s'>%s</div>" % (
+        e(who),
+        "".join(boxes),
+    )
+
+
+def _role_cell(user) -> str:
+    e = html.escape
+    others = [role for role in user.get("roles") or [] if role != user["level"]]
+    tail = ""
+    if others:
+        tail = " <span class='mut'>&middot; %s</span>" % e(", ".join(others))
+    return "<code>%s</code> <span class='mut'>(main)</span>%s" % (
+        e(user["level"]),
+        tail,
+    )
+
+
 def _admin_page(
     environ, start_response, cfg, session, users, *, error="", status="200 OK"
 ):
@@ -811,23 +868,23 @@ def _admin_page(
     for user in users:
         email = e(user["email"])
         rows.append(
-            "<tr><td>%s</td><td><code>%s</code> %s</td><td>%s</td><td>"
+            "<tr><td>%s</td><td>%s</td><td>%s</td><td>"
             "<form method='post' action='%sadmin/users'>"
             "<input type='hidden' name='csrf' value='%s'>"
             "<input type='hidden' name='email' value='%s'>"
-            "<select name='level' aria-label='Role for %s'>%s</select>"
+            "%s"
+            "<label class='main'>Main <select name='main'>%s</select></label>"
             "<button type='submit' name='action' value='save'>Save</button>"
             "<button type='submit' name='action' value='remove'"
             " class='remove'>Remove</button></form></td></tr>"
             % (
                 email,
-                e(user["level"]),
-                e(auth_store.role_label(user["level"])),
+                _role_cell(user),
                 e(user["last_activity"] or ""),
                 base,
                 csrf,
                 email,
-                email,
+                _role_checks(user.get("roles") or [user["level"]], user["level"], email),
                 _role_options(user["level"]),
             )
         )
@@ -845,7 +902,10 @@ table { border-collapse: collapse; width: 100%%; margin: 1rem 0; }
 th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid #e3ded2;
        vertical-align: middle; }
 th { background: #f7f5f0; }
-td form { display: flex; gap: .4rem; align-items: center; }
+td form { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.roles { display: flex; flex-direction: column; gap: .1rem; width: 100%%; margin: .2rem 0; }
+.roles label { display: flex; gap: .35rem; align-items: baseline; font-size: .9rem; }
+.main { display: flex; gap: .3rem; align-items: center; font-size: .9rem; }
 code { font: .9em ui-monospace, SFMono-Regular, Menlo, monospace; background: #f1eee6;
        padding: 0 .25rem; border-radius: 3px; }
 input[type=email] { padding: .5rem; font-size: 1rem; border: 1px solid #b9b2a2;
@@ -863,8 +923,8 @@ button.remove { background: #8a1f11; }
 <p class="mut">Signed in as %s. <a href="%slogout">Sign out</a> &middot;
 <a href="%s">Back to the page</a></p>
 %s
-<table><thead><tr><th>Email</th><th>Role</th><th>Last activity</th>
-<th>Change role</th></tr></thead>
+<table><thead><tr><th>Email</th><th>Roles</th><th>Last activity</th>
+<th>Change roles</th></tr></thead>
 <tbody>
 %s
 </tbody></table>
@@ -872,7 +932,8 @@ button.remove { background: #8a1f11; }
 <form method="post" action="%sadmin/users">
   <input type="hidden" name="csrf" value="%s">
   <p><label>Email <input type="email" name="email" required></label></p>
-  <p><label>Role <select name="level" required>%s</select></label></p>
+  <div class="roles">%s</div>
+  <p><label>Main <select name="main">%s</select></label></p>
   <button type="submit" name="action" value="add">Save</button>
 </form>
 </main></body></html>""" % (
@@ -883,7 +944,8 @@ button.remove { background: #8a1f11; }
         "\n".join(rows),
         base,
         csrf,
-        _role_options(placeholder=True),
+        _role_checks([], None, "the new address"),
+        _role_options("T"),
     )
     return _html(start_response, status, page)
 
@@ -912,9 +974,14 @@ def _handle_admin_users(environ, start_response, cfg, method):
 
     if method == "POST":
         form = _read_form(environ)
+        values = _read_form_values(environ)
         email = auth_store.normalize_email(form.get("email"))
         action = form.get("action", "add")
-        level = form.get("level", "")
+        roles = [value for value in values.get("roles", []) if value]
+        if not roles and form.get("level"):
+            # An older form, or a script, names one role instead of a set.
+            roles = [form["level"]]
+        main = form.get("main", "")
         if action == "remove":
             try:
                 _store(cfg).delete_user(email)
@@ -926,17 +993,26 @@ def _handle_admin_users(environ, start_response, cfg, method):
                 )
             live_data.log("user removed")
             return _redirect(start_response, _base_path(environ) + "admin/users")
-        if not auth.valid_email(email) or not auth_store.assignable(level):
+        if not auth.valid_email(email):
             return _admin_error(
                 environ, start_response, cfg, session,
-                "Enter a valid email address and choose a role.",
+                "Enter a valid email address.",
+            )
+        if not roles or any(not auth_store.assignable(role) for role in roles):
+            return _admin_error(
+                environ, start_response, cfg, session,
+                "Choose at least one role from the list.",
             )
         try:
             before = _store(cfg).get_user(email)
-            _store(cfg).put_user(email, level)
-            if before and before["level"] != level:
-                # A level change takes effect now, not when the cookie expires.
+            after = _store(cfg).put_roles(email, roles, main)
+            if before and (
+                before["roles"] != after["roles"] or before["level"] != after["level"]
+            ):
+                # A role change takes effect now, not when the cookie expires.
                 _store(cfg).delete_user_sessions(email)
+        except ValueError as exc:
+            return _admin_error(environ, start_response, cfg, session, str(exc))
         except auth_store.StoreError:
             return _admin_error(
                 environ, start_response, cfg, session,

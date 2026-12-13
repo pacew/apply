@@ -91,6 +91,60 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(auth_store.role_label("root"), "root")
 
 
+class RoleSetTests(unittest.TestCase):
+    """Several roles per person, with one main role (decided 2026-12-06)."""
+
+    def test_a_chair_role_comes_with_fc(self):
+        self.assertEqual(auth_store.clean_roles(["T"]), ["T", "FC"])
+        self.assertEqual(auth_store.clean_roles(["T", "AD"]), ["T", "AD", "FC"])
+
+    def test_a_program_chair_or_admin_does_not(self):
+        self.assertEqual(auth_store.clean_roles(["A"]), ["A"])
+        self.assertEqual(auth_store.clean_roles(["admin"]), ["admin"])
+        self.assertEqual(auth_store.clean_roles(["FC"]), ["FC"])
+
+    def test_ad_needs_a_dance_track_role(self):
+        with self.assertRaises(ValueError):
+            auth_store.clean_roles(["AD"])
+        with self.assertRaises(ValueError):
+            auth_store.clean_roles(["AD", "J"])
+        self.assertEqual(auth_store.clean_roles(["P", "AD"]), ["P", "AD", "FC"])
+
+    def test_a_person_needs_a_role(self):
+        for roles in ([], None, [""]):
+            with self.assertRaises(ValueError):
+                auth_store.clean_roles(roles)
+
+    def test_an_unknown_role_is_refused(self):
+        with self.assertRaises(ValueError):
+            auth_store.clean_roles(["root"])
+
+    def test_the_retired_level_cannot_be_combined(self):
+        self.assertEqual(auth_store.clean_roles(["user"]), ["user"])
+        self.assertEqual(auth_store.clean_roles(["user", "T"]), ["T", "FC"])
+
+    def test_the_main_role_is_one_of_the_roles(self):
+        self.assertEqual(auth_store.clean_main(["P", "AD"], "AD"), "AD")
+        self.assertEqual(auth_store.clean_main(["P", "AD"], ""), "P")
+        with self.assertRaises(ValueError):
+            auth_store.clean_main(["P", "AD"], "T")
+
+    def test_the_memory_store_keeps_the_roles(self):
+        store = auth_store.MemoryStore()
+        store.put_roles("diane@example.org", ["P", "AD"], "AD")
+        user = store.get_user("diane@example.org")
+        self.assertEqual(user["level"], "AD")
+        self.assertEqual(user["roles"], ["P", "AD", "FC"])
+        self.assertEqual(store.roles_for("diane@example.org"), ["P", "AD", "FC"])
+        self.assertIsNone(store.get_user("nobody@example.org"))
+
+    def test_a_single_role_put_still_works(self):
+        store = auth_store.MemoryStore()
+        store.put_user("chair@example.org", "T")
+        self.assertEqual(store.get_user("chair@example.org")["level"], "T")
+        self.assertEqual(store.get_user("chair@example.org")["roles"], ["T", "FC"])
+
+
 class MemoryStoreTests(unittest.TestCase):
     def setUp(self):
         self.store = auth_store.MemoryStore()
@@ -181,15 +235,19 @@ class MySQLStoreTests(unittest.TestCase):
     def test_put_user_accepts_a_chair_level(self):
         with mock.patch.object(live_data, "run_mysql", return_value=[]) as run:
             self.store.put_user("a@b.c", "T")
-        self.assertIn("'T'", run.call_args[0][0])
+        sql = " ".join(call[0][0] for call in run.call_args_list)
+        self.assertIn("X'6140622e63'", sql)
+        self.assertIn("'T'", sql)
+        self.assertIn("p_user_roles", sql)
 
     def test_put_user_sql(self):
         with mock.patch.object(live_data, "run_mysql", return_value=[]) as run:
             self.store.put_user("a@b.c", "admin")
-        sql = run.call_args[0][0]
+        sql = " ".join(call[0][0] for call in run.call_args_list)
         self.assertIn("X'6140622e63'", sql)
         self.assertIn("on duplicate key update", sql)
         self.assertIn("'admin'", sql)
+        self.assertIn("insert ignore into p_user_roles", sql)
 
     def test_consume_login_link(self):
         token = "the-token"
@@ -302,7 +360,8 @@ TABLE_REF = re.compile(
 class AuthTableScopeTests(unittest.TestCase):
     """The auth code names no table but its own three.
 
-    The program server writes p_users, p_login_tokens and p_sessions, so the
+    The program server writes p_users, p_user_roles, p_login_tokens and
+    p_sessions, so the
     "read-only at the database level" note in ADR-003 cannot be met by choosing
     a narrower MySQL account: the same account also runs the PHP application.
     This test is the checkable part of the rule that replaces it.
@@ -338,7 +397,7 @@ class AuthTableScopeTests(unittest.TestCase):
     def test_the_store_names_only_the_p_tables(self):
         self.assertEqual(
             self.tables_named(auth_store.__file__),
-            {"p_users", "p_login_tokens", "p_sessions"},
+            {"p_users", "p_user_roles", "p_login_tokens", "p_sessions"},
         )
 
     def test_the_request_handlers_build_no_sql(self):

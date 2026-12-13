@@ -31,7 +31,7 @@ The JSON contract for Lynn's AI is in [`API.md`](API.md).
 | `/program.py/login` | the email sign-in form; `?token=` completes a link |
 | `/program.py/api/v1/login` | password → session (development fallback only) |
 | `/program.py/api/v1/me` | email, level, CSRF token and selected workspace |
-| `/program.py/admin/users` | add, change and remove users (admin or Program Chair) |
+| `/program.py/admin/users` | add or remove an address, choose its roles and its main role (admin or Program Chair) |
 | `/program.py/settings` | festival year and test/production choice |
 | `/program.py/api/v1/settings` | JSON version of the same |
 | `/program.py/apitest` | developer API console (login required) |
@@ -313,9 +313,8 @@ CORS is allowed only for the configured origins.  `GET /api/v1/me` returns
 `{"email","level","roles","csrf","year","apply","schedule","expiresAt"}`.
 `level` is the person's main role and `roles` the list the page may offer,
 main role first: one of the page's Working-as ids (`A`, `T`, `P`, `R`, `J`,
-`F`, `M`, `AD`, `FC`, `FAM`) or `admin`.  Until the role-set work lands,
-`roles` is a list of one and `AD` is not offered alone.  Login does not choose
-a workspace; call `PUT /api/v1/settings` or use
+`F`, `M`, `AD`, `FC`, `FAM`) or `admin`.  `A` and `admin` get every role.
+Login does not choose a workspace; call `PUT /api/v1/settings` or use
 `http://ai:18411/program.py/settings`.
 
 ## Tests
@@ -355,24 +354,26 @@ the owner but not by the group and the world.  The DSH file tools create mode
   reduced to the word `rejected`; the loader only needs to know the flag.
 - The cache holds names and notes.  Keep `~/program/` out of the web root and
   out of any repository.
-- Accounts are per email in `p_users`, one role each today.  The roles are the
+- Accounts are per email in `p_users`, with one or more roles each.  The roles are the
   page's own "Working as" values (`A` Program Chair, `T P R J F M` the track
   chairs, `AD` the All Dance chair, `FC` and `FAM` read-only), plus `admin`.
   `admin` and `A` both reach `/program.py/admin/users`, where each row has a
-  role picker; a role change signs that person out of every browser.  The
-  retired `user` level is still accepted on an old row so a sign-in cannot
-  break.  The shared committee password is the interim way in
+  checkbox per role and a main role; a change signs that person out of every
+  browser.  The retired `user` level is still accepted on an old row so a
+  sign-in cannot break.  The shared committee password is the interim way in
   (`password_login`, default on); it signs in as `anonymous` at level `FC`, so
   it cannot reach the authorized-email page.  Turn it off when the accounts are
   in use.
-- The role set is the next change (2026-12-06): `p_user_roles`, several roles
-  per email, one of them the main role a sign-in starts on (the page stops
-  restoring the last role), `AD` only ever held alongside a dance track role,
-  and `FC` held with every chair role so the read-only All Tracks view stays.
-  The authorized-email page grows a checkbox per role and a main-role choice,
-  and the page builds Working as from `/api/v1/me`'s `roles`: `A` and `admin`
-  get every role, everyone else only their own.  `API.md` has the full decision
-  list.
+- A person holds several roles in `p_user_roles`, and the role in
+  `p_users.access_level` is the main one: the role a sign-in starts on.  A
+  chair role is always held with `FC`, so the read-only All Tracks view stays
+  (PLAT-03), and `AD` is only ever held with a dance track role.  The page will
+  build Working as from `/api/v1/me`'s `roles`: `A` and `admin` get every role,
+  everyone else only their own.  `API.md` has the full decision list.
+- **Deploy order for this change is the reverse of the usual one**: run
+  `server/auth_schema.sql` first (it only adds `p_user_roles` and backfills
+  it), then pull the code.  The old code ignores the table; the new code
+  cannot start without it.
 
 ## Current limitations
 

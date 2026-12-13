@@ -129,8 +129,7 @@ The development server runs the same app under Apache at
 
 ## Accounts and sign-in (implemented, D2)
 
-Two tables in the apply database.  `p_users` exists today; `p_user_roles` is
-part of the role-set work **(decided)**.
+Two tables in the apply database, both in use now.
 
 ```sql
 create table p_users (
@@ -140,7 +139,7 @@ create table p_users (
   created      timestamp    not null default current_timestamp
 );
 
-create table p_user_roles (                          -- planned
+create table p_user_roles (
   email varchar(255) not null,
   role  varchar(16)  not null,
   primary key (email, role)
@@ -149,8 +148,9 @@ create table p_user_roles (                          -- planned
 
 A person holds one or more roles, and their **main role** is one of them.  The
 main role is the role they start on; it is also the level a session records.
-Today every row holds exactly one role, which becomes its main role when the
-second table arrives.
+Every row has at least one role there, and the main role is one of them.  A
+database restored from before the role set gets one row per person the first
+time `server/auth_schema.sql` runs after it.
 
 The role ids are the page's own Working-as values (`roleOptionsHtml` in
 `src/view/toolbar-lists.js`), so a sign-in role and a Working-as role mean the
@@ -316,16 +316,15 @@ GET  /program.py/admin/users            HTML list, admin or A
 POST /program.py/admin/users            email, level, action=add|save|remove, csrf
 ```
 
-The page lists every address with its role and a role picker on each row; the
-add form requires a role.  `admin` and `A` reach it; every other role gets
+The page lists every address with its roles, a checkbox per role and a main
+role on each row; the add form does the same and needs at least one role.  `admin` and `A` reach it; every other role gets
 `403`.  Adding an address lets it sign in.  Removing one stops new sign-ins,
 deletes its sessions and its pending sign-in links.  Changing a role deletes
 that person's sessions.
 
-**When the role set lands (decided)**, each row grows a checkbox per role and a
-radio for the main role, the add form does the same, and the server refuses a
-main role the person does not hold.  Saving a change deletes that person's
-sessions, as a role change does today.
+The server refuses a main role the person does not hold, refuses `AD` without a
+dance track role, and adds `FC` to a chair role that arrives without it.  Saving
+a change deletes that person's sessions, so it takes effect at once.
 
 ## Workspace settings (implemented)
 
@@ -635,8 +634,8 @@ Implemented today:
 | POST | `/program.py/login` (password) | shared password → `anonymous`, `FC` |
 | POST | `/api/v1/login` | the same as JSON (development fallback) |
 | POST | `/api/v1/logout` | end this browser's session |
-| GET | `/api/v1/me` | email, role, CSRF token, workspace (`roles` comes next) |
-| GET/POST | `/program.py/admin/users` | list, add, change a role, remove (`admin` or `A`) |
+| GET | `/api/v1/me` | email, main role, `roles`, CSRF token, workspace |
+| GET/POST | `/program.py/admin/users` | list, add, choose roles and the main role, remove (`admin` or `A`) |
 | GET/POST | `/program.py/settings` | year and environments, HTML |
 | GET/PUT | `/api/v1/settings` | the same as JSON |
 | GET | `/program.py/` | the page |
@@ -650,8 +649,7 @@ Decided, in this order:
 
 | Area | Paths |
 | --- | --- |
-| Role sets and the main role | `p_user_roles`, the authorized-email page, `/api/v1/me` `roles` |
-| The page reading its role | `GET /api/v1/me` from the page, the Working-as list |
+| The page reading its role | `GET /api/v1/me` from the page, the Working-as list (the server half is done) |
 | The shared store | `GET /api/v1/grid`, events (and `/events/batch`), overrides, marks, workflow, review, tags, pairs |
 | The cut and versions | deferred together (decision 18): no cut until versions are stored |
 | Polling | `GET /api/v1/changes?since=`, after the store is in use |

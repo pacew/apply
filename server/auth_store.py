@@ -95,8 +95,55 @@ def sql_text(value) -> str:
     return "X'%s'" % str(value).encode("utf-8").hex()
 
 
-def _user(email, level, last_activity):
-    return {"email": email, "level": level, "last_activity": last_activity}
+def _user(email, level, last_activity, roles=None):
+    return {
+        "email": email,
+        "level": level,
+        "last_activity": last_activity,
+        "roles": list(roles) if roles else [level],
+    }
+
+
+DANCE_ROLES = ("T", "P", "R")
+CHAIR_ROLES = ("T", "P", "R", "J", "F", "M", "AD")
+
+
+def clean_roles(values):
+    """A person's roles, checked and put in a stable order.
+
+    Every chair role comes with FC, so the All Tracks (read-only) view stays
+    available (PLAT-03); the All Dance role only ever comes with a dance track
+    role.
+    """
+    roles = []
+    for value in values or []:
+        role = str(value or "").strip()
+        if not role:
+            continue
+        if not valid_level(role):
+            raise ValueError("a role must be one of " + ", ".join(LEVELS))
+        if role not in roles:
+            roles.append(role)
+    if not roles:
+        raise ValueError("a person needs at least one role")
+    if "AD" in roles and not any(role in DANCE_ROLES for role in roles):
+        raise ValueError("the All Dance role needs a dance track role beside it")
+    if any(role in CHAIR_ROLES for role in roles) and "FC" not in roles:
+        roles.append("FC")
+    if "user" in roles and len(roles) > 1:
+        # The retired level cannot be combined with a real role.
+        roles = [role for role in roles if role != "user"]
+    return roles
+
+
+def clean_main(roles, main=None):
+    """The main role: one of the person's roles, the first when not given."""
+    main = str(main or "").strip()
+    if not main:
+        return roles[0]
+    if main not in roles:
+        raise ValueError("the main role must be one of the person's roles")
+    return main
 
 
 class MemoryStore:
@@ -118,17 +165,26 @@ class MemoryStore:
         return [dict(self.users[key]) for key in sorted(self.users)]
 
     def put_user(self, email, level):
+        """One role, which is also the main role (the pre-role-set form)."""
+        return self.put_roles(email, [level], level)
+
+    def put_roles(self, email, roles, main=None):
         email = normalize_email(email)
         if not email:
             raise ValueError("email must not be empty")
-        if not valid_level(level):
-            raise ValueError(_LEVEL_ERROR)
+        roles = clean_roles(roles)
+        main = clean_main(roles, main)
         row = self.users.get(email)
         if row is None:
-            self.users[email] = _user(email, level, "")
+            self.users[email] = _user(email, main, "", roles)
         else:
-            row["level"] = level
+            row["level"] = main
+            row["roles"] = list(roles)
         return self.get_user(email)
+
+    def roles_for(self, email):
+        user = self.get_user(email)
+        return list(user["roles"]) if user else []
 
     def delete_user(self, email):
         email = normalize_email(email)
@@ -228,6 +284,20 @@ class MySQLStore:
 
     # ------------------------------------------------------------------ users
 
+    def _roles(self, email, main):
+        """The person's roles, main role first, then in the page's order."""
+        rows = self._rows(
+            "select role from p_user_roles where email = %s"
+            % sql_text(email)
+        )
+        found = [row[0] for row in rows if row]
+        order = [role for role, _label in ROLES]
+        found.sort(key=lambda role: order.index(role) if role in order else len(order))
+        if main in found:
+            found.remove(main)
+            found.insert(0, main)
+        return found or [main]
+
     def get_user(self, email):
         email = normalize_email(email)
         if not email:
@@ -238,30 +308,78 @@ class MySQLStore:
         )
         if not rows or len(rows[0]) < 3:
             return None
-        return _user(rows[0][0], rows[0][1], rows[0][2])
+        main = rows[0][1]
+        return _user(rows[0][0], main, rows[0][2], self._roles(rows[0][0], main))
 
     def list_users(self):
         rows = self._rows(
             "select email, access_level, coalesce(last_activity, '') "
             "from p_users order by email"
         )
-        return [_user(r[0], r[1], r[2]) for r in rows if len(r) >= 3]
+        role_rows = self._rows(
+            "select email, role from p_user_roles order by email"
+        )
+        by_email = {}
+        for row in role_rows:
+            if len(row) >= 2:
+                by_email.setdefault(row[0], []).append(row[1])
+        order = [role for role, _label in ROLES]
+        users = []
+        for email, main, seen in [row[:3] for row in rows if len(row) >= 3]:
+            found = sorted(
+                by_email.get(email, [main]),
+                key=lambda role: order.index(role) if role in order else len(order),
+            )
+            if main in found:
+                found.remove(main)
+                found.insert(0, main)
+            users.append(_user(email, main, seen, found or [main]))
+        return users
 
     def put_user(self, email, level):
+        """One role, which is also the main role (the pre-role-set form)."""
+        return self.put_roles(email, [level], level)
+
+    def put_roles(self, email, roles, main=None):
         email = normalize_email(email)
         if not email:
             raise ValueError("email must not be empty")
-        if not valid_level(level):
-            raise ValueError(_LEVEL_ERROR)
+        roles = clean_roles(roles)
+        main = clean_main(roles, main)
+        # One call, one transaction: the person's row and their roles always
+        # change together, so a failure cannot leave half a role set behind.
+        # Role ids come from the fixed list in ROLES, so they are safe quoted.
+        values = ", ".join("(%s, '%s')" % (sql_text(email), role) for role in roles)
         self._rows(
+            "start transaction; "
             "insert into p_users (email, access_level) values (%s, '%s') "
-            "on duplicate key update access_level = '%s'"
-            % (sql_text(email), level, level)
+            "on duplicate key update access_level = '%s'; "
+            "delete from p_user_roles where email = %s and role not in (%s); "
+            "insert ignore into p_user_roles (email, role) values %s; "
+            "commit;"
+            % (
+                sql_text(email),
+                main,
+                main,
+                sql_text(email),
+                ", ".join("'%s'" % role for role in roles),
+                values,
+            )
         )
+        return self.get_user(email)
+
+    def roles_for(self, email):
+        user = self.get_user(email)
+        return list(user["roles"]) if user else []
 
     def delete_user(self, email):
         email = normalize_email(email)
-        self._rows("delete from p_users where email = %s" % sql_text(email))
+        self._rows(
+            "start transaction; "
+            "delete from p_users where email = %s; "
+            "delete from p_user_roles where email = %s; "
+            "commit;" % (sql_text(email), sql_text(email))
+        )
         self.delete_user_sessions(email)
         self._rows(
             "delete from p_login_tokens where email = %s" % sql_text(email)

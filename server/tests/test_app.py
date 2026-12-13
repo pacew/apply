@@ -94,7 +94,7 @@ class AppTests(unittest.TestCase):
             body = json.dumps(json_body).encode("utf-8")
             content_type = "application/json"
         elif form is not None:
-            body = urlencode(form).encode("utf-8")
+            body = urlencode(form, doseq=True).encode("utf-8")
             content_type = "application/x-www-form-urlencoded"
         else:
             body = b""
@@ -854,12 +854,68 @@ class AppTests(unittest.TestCase):
         status, _, _ = self.call(
             "POST",
             "/admin/users",
-            form={"email": "new@example.org", "level": "T"},
+            form={"email": "new@example.org", "roles": ["T"], "main": "T"},
             cookie=cookie,
             csrf=csrf,
         )
         self.assertEqual(status, "302 Found")
-        self.assertEqual(app.STORE.get_user("new@example.org")["level"], "T")
+        user = app.STORE.get_user("new@example.org")
+        self.assertEqual(user["level"], "T")
+        self.assertEqual(user["roles"], ["T", "FC"])
+
+    def test_me_returns_the_person_roles_with_the_main_first(self):
+        app.STORE.put_roles("diane@example.org", ["P", "AD"], "AD")
+        cookie, _ = self.chair_session("AD", "diane@example.org")
+        status, _, body = self.call("GET", "/api/v1/me", cookie=cookie)
+        self.assertEqual(status, "200 OK")
+        me = json.loads(body.decode("utf-8"))
+        self.assertEqual(me["level"], "AD")
+        self.assertEqual(me["roles"], ["AD", "P", "FC"])
+
+    def test_me_returns_every_role_for_the_program_chair(self):
+        cookie, _ = self.chair_session("A")
+        _, _, body = self.call("GET", "/api/v1/me", cookie=cookie)
+        me = json.loads(body.decode("utf-8"))
+        self.assertEqual(
+            me["roles"], [level for level, _label in auth_store.ROLES]
+        )
+
+    def test_admin_page_marks_the_roles_and_the_main_one(self):
+        app.STORE.put_roles("diane@example.org", ["P", "AD"], "AD")
+        cookie, _ = self.admin_session()
+        _, _, body = self.call("GET", "/admin/users", cookie=cookie)
+        text = body.decode("utf-8")
+        self.assertIn("name='roles' value='AD' checked", text)
+        self.assertIn("name='roles' value='P' checked", text)
+        self.assertIn("<option value='AD' selected>", text)
+
+    def test_admin_page_saves_roles_and_the_main_role(self):
+        app.STORE.put_roles("diane@example.org", ["P"], "P")
+        cookie, csrf = self.admin_session()
+        status, _, _ = self.call(
+            "POST",
+            "/admin/users",
+            form={"email": "diane@example.org", "roles": ["T", "AD"], "main": "AD"},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertEqual(status, "302 Found")
+        user = app.STORE.get_user("diane@example.org")
+        self.assertEqual(user["level"], "AD")
+        self.assertEqual(user["roles"], ["T", "AD", "FC"])
+
+    def test_changing_the_roles_signs_that_user_out(self):
+        app.STORE.put_roles("diane@example.org", ["P"], "P")
+        old = app.STORE.create_session("diane@example.org", "P")
+        cookie, csrf = self.admin_session()
+        self.call(
+            "POST",
+            "/admin/users",
+            form={"email": "diane@example.org", "roles": ["J"], "main": "J"},
+            cookie=cookie,
+            csrf=csrf,
+        )
+        self.assertIsNone(app.STORE.get_session(old["token"]))
 
     def test_admin_page_removes_a_user(self):
         app.STORE.put_user("gone@example.org", "T")
@@ -895,13 +951,15 @@ class AppTests(unittest.TestCase):
         self.assertEqual(status, "302 Found")
         self.assertEqual(app.STORE.get_user("chair@example.org")["level"], "P")
 
-    def test_admin_page_has_a_role_dropdown_on_every_row(self):
+    def test_admin_page_has_a_role_checkbox_for_every_role(self):
         cookie, _ = self.admin_session()
         _, _, body = self.call("GET", "/admin/users", cookie=cookie)
         text = body.decode("utf-8")
-        # One select per user plus the add form's.
-        self.assertEqual(text.count("<select name='level'"), 3)
-        self.assertIn("<select name=\"level\" required>", text)
+        # Three users and the add form, each with a checkbox per role.
+        self.assertEqual(text.count("name='roles'"), 4 * len(auth_store.ROLES))
+        self.assertEqual(
+            text.count("name='main'") + text.count('name="main"'), 4
+        )
         for level, _label in auth_store.ROLES:
             self.assertIn("value='%s'" % level, text)
         # Lynn's row starts on her own role, not on the first option.
@@ -911,8 +969,11 @@ class AppTests(unittest.TestCase):
         cookie, _ = self.admin_session()
         _, _, body = self.call("GET", "/admin/users", cookie=cookie)
         text = body.decode("utf-8")
+        # The row keeps the retired level as its main role, but no role
+        # checkbox offers it, so saving the row means choosing a real role.
+        self.assertIn("<code>user</code>", text)
         self.assertIn("<option value='user' selected>", text)
-        self.assertIn("retired shared-password level", text)
+        self.assertNotIn("name='roles' value='user'", text)
 
     def test_changing_a_role_is_saved(self):
         app.STORE.put_user("chair@example.org", "T")
@@ -944,15 +1005,17 @@ class AppTests(unittest.TestCase):
         cookie, csrf = self.admin_session()
         for form in (
             {"email": "new@example.org"},
-            {"email": "new@example.org", "level": ""},
+            {"email": "new@example.org", "roles": [], "main": ""},
             {"email": "new@example.org", "level": "user"},
             {"email": "new@example.org", "level": "root"},
+            {"email": "new@example.org", "roles": ["AD"], "main": "AD"},
+            {"email": "new@example.org", "roles": ["T"], "main": "P"},
         ):
             status, _, body = self.call(
                 "POST", "/admin/users", form=form, cookie=cookie, csrf=csrf
             )
             self.assertEqual(status, "400 Bad Request", form)
-            self.assertIn(b"choose a role", body)
+            self.assertIn(b"role", body.lower())
         self.assertIsNone(app.STORE.get_user("new@example.org"))
 
     def test_api_logout_ends_the_session(self):
