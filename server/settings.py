@@ -36,6 +36,7 @@ DEFAULTS = {
     "session_hours": 12,
     "session_days": 30,
     "password_login": True,
+    "store_writes": "admin",
     "legacy_email": "anonymous",
     "mail_delivery": "smtp",
     "smtp_host": "email-smtp.us-east-1.amazonaws.com",
@@ -173,6 +174,13 @@ def load_config(path: str | os.PathLike | None = None) -> dict:
     cfg["password_login"] = bool(
         cfg.get("password_login", DEFAULTS["password_login"])
     )
+    # The shared grid store: "off", "admin" (only A and admin may write, the
+    # experiment default) or "all" (every chair).  See API.md.
+    cfg["store_writes"] = str(cfg.get("store_writes") or DEFAULTS["store_writes"])
+    if cfg["store_writes"] not in ("off", "admin", "all"):
+        raise ConfigError(
+            'store_writes must be "off", "admin" or "all"'
+        )
     cfg["mail_delivery"] = str(cfg.get("mail_delivery") or "smtp")
     if cfg["mail_delivery"] not in ("smtp", "log"):
         raise ConfigError("mail_delivery must be 'smtp' or 'log'")

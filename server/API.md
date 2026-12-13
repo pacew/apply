@@ -228,6 +228,7 @@ POST /api/v1/logout
 ```
 GET /api/v1/me
 200 {"email": "diane@example.org", "level": "P", "roles": ["P", "AD", "FC"], "csrf": "…",
+     "store": {"enabled": true, "writable": false},
      "year": 2027, "apply": "production", "schedule": "production",
      "expiresAt": 1790000000}
 401 {"error": "not_signed_in"}
@@ -235,7 +236,10 @@ GET /api/v1/me
 
 `level` is the main role.  `roles` is what the page may offer in Working as,
 main role first: the person's own roles, or every role for `A` and `admin`
-(so the page hard-codes no list).  `year`, `apply` and `schedule` may be given
+(so the page hard-codes no list).  `store` says whether the shared store is open
+at all and whether this person may write: `store_writes` in the program
+`config.json` is `"off"`, `"admin"` (the experiment default: `A` and `admin`) or
+`"all"`.  `year`, `apply` and `schedule` may be given
 as query parameters for a one-off read; the normal way to change them is `PUT
 /api/v1/settings`.  `last_activity` is updated when the person signs in.  The
 shared password has a separate JSON entry point:
@@ -614,6 +618,7 @@ Every error is JSON with a stable `error` code and a sentence the page can show:
 | 400 | `bad_request` | malformed JSON or a missing field |
 | 401 | `not_signed_in` | no session or an expired one |
 | 403 | `read_only` | a `FC` or `FAM` session tried to write |
+| 403 | `store_closed` | the store is off, or closed to chairs during the experiment |
 | 403 | `role_not_held` | `X-Neffa-Role` is not one the person holds |
 | 403 | `csrf_failed` | a write without the session's CSRF token |
 | 403 | `origin_refused` | a write from another site |

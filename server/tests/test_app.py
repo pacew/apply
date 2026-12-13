@@ -53,6 +53,9 @@ class AppTests(unittest.TestCase):
                     # stays on so the rest of the suite can sign in.
                     "password_login": True,
                     "mail_delivery": "log",
+                    # The store is open to every chair in these tests; the
+                    # admin-only experiment is tested on its own below.
+                    "store_writes": "all",
                     "login_url_base": "https://apply.neffa.org/program.py",
                     "session_days": 30,
                 },
@@ -876,6 +879,70 @@ class AppTests(unittest.TestCase):
         )
         self.assertEqual(status, "201 Created", raw)
         return json.loads(raw.decode("utf-8"))
+
+    def set_store_mode(self, mode):
+        path = os.path.join(self.home, "config.json")
+        with open(path) as stream:
+            cfg = json.load(stream)
+        cfg["store_writes"] = mode
+        with open(path, "w") as stream:
+            json.dump(cfg, stream)
+
+    def test_me_says_whether_the_store_is_open(self):
+        _, _, raw = self.call("GET", "/api/v1/me", cookie=self.cookie)
+        me = json.loads(raw.decode("utf-8"))
+        # The shared password signs in read-only, so it may not write.
+        self.assertEqual(me["store"], {"enabled": True, "writable": False})
+        cookie, _ = self.chair_with_roles()
+        _, _, raw = self.call("GET", "/api/v1/me", cookie=cookie)
+        me = json.loads(raw.decode("utf-8"))
+        self.assertEqual(me["store"], {"enabled": True, "writable": True})
+        cookie, _ = self.chair_session("A")
+        _, _, raw = self.call("GET", "/api/v1/me", cookie=cookie)
+        self.assertEqual(
+            json.loads(raw.decode("utf-8"))["store"], {"enabled": True, "writable": True}
+        )
+
+    def test_the_experiment_mode_keeps_chairs_out(self):
+        self.set_store_mode("admin")
+        cookie, csrf = self.chair_with_roles()
+        _, _, raw = self.call("GET", "/api/v1/me", cookie=cookie)
+        self.assertEqual(
+            json.loads(raw.decode("utf-8"))["store"], {"enabled": True, "writable": False}
+        )
+        status, _, raw = self.call(
+            "POST",
+            "/api/v1/events",
+            json_body={"day": "S", "hallId": "h-01", "start": 870, "length": 60, "evids": ["T297b"]},
+            cookie=cookie,
+            csrf=csrf,
+            role="T",
+        )
+        self.assertEqual(status, "403 Forbidden")
+        self.assertIn("store_closed", raw.decode("utf-8"))
+
+    def test_the_program_chair_may_write_in_the_experiment_mode(self):
+        self.set_store_mode("admin")
+        cookie, csrf = self.chair_session("A")
+        self.created_event(cookie, csrf, _role="A")
+
+    def test_the_store_can_be_closed(self):
+        self.set_store_mode("off")
+        cookie, csrf = self.chair_session("A")
+        _, _, raw = self.call("GET", "/api/v1/me", cookie=cookie)
+        self.assertEqual(
+            json.loads(raw.decode("utf-8"))["store"], {"enabled": False, "writable": False}
+        )
+        status, _, raw = self.call(
+            "POST",
+            "/api/v1/events",
+            json_body={"day": "S", "hallId": "h-01", "start": 870, "length": 60, "evids": ["T297b"]},
+            cookie=cookie,
+            csrf=csrf,
+            role="A",
+        )
+        self.assertEqual(status, "403 Forbidden")
+        self.assertIn("store_closed", raw.decode("utf-8"))
 
     def test_grid_needs_login(self):
         status, _, _ = self.call("GET", "/api/v1/grid")

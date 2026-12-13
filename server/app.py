@@ -68,7 +68,8 @@ CSRF_EXEMPT = ("/login", "/api/v1/login")
 # The grid store, replaced by a MemoryGridStore in the tests.
 GRID_STORE = None
 EVENT_PATH = re.compile(r"^/api/v1/events(?:/(\d+))?(/restore)?/?$")
-READ_ONLY_ROLES = ("FC", "FAM")
+# The retired "user" level is the shared password's placeholder: read-only.
+READ_ONLY_ROLES = ("FC", "FAM", "user")
 
 # HTML files that sit beside the page and are served the same way.  The build
 # writes the user guide (PLAT-24) and the weekly digests (PLAT-15) there; the
@@ -797,6 +798,7 @@ def _handle_api_me(environ, start_response, cfg):
             "email": session["email"],
             "level": session["level"],
             "roles": _session_roles(cfg, session),
+            "store": _store_flags(cfg, session),
             "csrf": session["csrf"],
             "year": state["year"],
             "apply": state["apply"],
@@ -855,12 +857,42 @@ def _grid_place(environ, cfg):
     return year, test
 
 
+def _store_flags(cfg, session):
+    """Whether the shared store is open, and whether this person may write."""
+    mode = cfg.get("store_writes") or "admin"
+    level = session["level"] if session else ""
+    may_admin = auth_store.may_admin(level)
+    read_only = level in READ_ONLY_ROLES
+    return {
+        "enabled": mode != "off",
+        "writable": mode != "off"
+        and not read_only
+        and (mode == "all" or may_admin),
+    }
+
+
 def _grid_write_session(environ, cfg, start_response):
     """The session and the role, or the response that refuses the write."""
     session = _current_session(environ, cfg)
     if not session:
         return None, None, _json_response(
             start_response, "401 Unauthorized", {"error": "not_signed_in"}
+        )
+    flags = _store_flags(cfg, session)
+    if not flags["enabled"]:
+        return None, None, _json_response(
+            start_response,
+            "403 Forbidden",
+            {"error": "store_closed", "message": "The shared grid is closed."},
+        )
+    if not flags["writable"]:
+        return None, None, _json_response(
+            start_response,
+            "403 Forbidden",
+            {
+                "error": "store_closed",
+                "message": "The shared grid is not open to chairs yet.",
+            },
         )
     role = (environ.get("HTTP_X_NEFFA_ROLE") or "").strip()
     if not role:

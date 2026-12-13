@@ -74,6 +74,15 @@ stale `If-Match` on a real change is `409` with the current row.  Every real
 write leaves one `p_audit` row, and the audit number is the `seq` the page
 reads; that is the sequence polling will use later.
 
+**While the store is an experiment**, `store_writes` in the program
+`config.json` says who may write: `"off"` (nobody), `"admin"` (the default: only
+`A` and `admin`) or `"all"` (every chair).  `/api/v1/me` carries
+`store: {"enabled": ..., "writable": ...}`, so the page can hide its shared
+button for anyone who may not use it, and a chair's write is
+`403 {"error": "store_closed"}` rather than a silent failure.  Chairs keep
+saving in their browser exactly as they do now; nothing about their work
+changes while this is `"admin"`.
+
 The companions (overrides, marks, workflow, review, tags, pairs) and the batch
 call come next, as `API.md` describes.  The page does not call any of this yet.
 

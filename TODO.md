@@ -107,6 +107,12 @@ one is not tied to the summer; do it when there is a quiet hour.
 The full decision list is at the top of `server/API.md`.  The order to build it:
 
 - [x] Role sets and the main role (done 2026-12-13; schema first, then code).
+- [x] The experiment switch (2026-12-13): `store_writes` in the program
+      `config.json` is `"admin"`, so only `A` and `admin` may write to the
+      store; `/api/v1/me` carries `store: {enabled, writable}` so the page can
+      show its shared control only to people who may use it; a chair's write is
+      `403 store_closed`.  Chairs' browser saves are untouched.  Production has
+      neither the schema nor this code yet.
 - [x] Events are in the store (2026-12-13): `p_events` and `p_audit` from
       `server/grid_schema.sql`, with `GET /api/v1/grid`, create, patch,
       tombstone and restore, the no-op rule, the role header and the audit
