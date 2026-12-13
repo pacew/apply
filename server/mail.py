@@ -54,9 +54,9 @@ def send_login_link(cfg, to_email, link):
     message = EmailMessage()
     message["From"] = cfg.get("smtp_from") or "program@neffa.org"
     message["To"] = to_email
-    message["Subject"] = "NEFFA program sign-in link"
+    message["Subject"] = "NEFFA Scheduler sign-in link"
     message.set_content(
-        "Here is your sign-in link for the NEFFA program system:\n\n"
+        "Here is your sign-in link for the NEFFA Scheduler:\n\n"
         "%s\n\n"
         "It expires in 15 minutes and works once.  If you did not ask for it, "
         "you can ignore this message.\n" % link

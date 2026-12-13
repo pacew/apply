@@ -522,7 +522,7 @@ class AppTests(unittest.TestCase):
         status, _, body = self.call("GET", "/settings", cookie=self.cookie)
         self.assertEqual(status, "200 OK")
         text = body.decode("utf-8")
-        self.assertIn("Program settings", text)
+        self.assertIn("Scheduler settings", text)
         self.assertIn('name="year"', text)
         self.assertIn('name="apply"', text)
         self.assertIn('name="schedule"', text)

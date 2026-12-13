@@ -1,4 +1,4 @@
-"""WSGI application for the NEFFA program system.
+"""WSGI application for the NEFFA Scheduler.
 
 Routes (the trampoline is at /program.py, so SCRIPT_NAME is /program.py):
 
@@ -250,7 +250,7 @@ def _load_config_or_error(start_response):
         return None, _text(
             start_response,
             "500 Internal Server Error",
-            "The program system is not configured yet. " + str(exc),
+            "The scheduler is not configured yet. " + str(exc),
         )
 
 
@@ -569,7 +569,7 @@ def _handle_login(environ, start_response, cfg, method: str, query: dict):
                     start_response,
                     cfg,
                     next_path,
-                    error="The program system is not available right now.",
+                    error="The scheduler is not available right now.",
                     status="503 Service Unavailable",
                 )
         if bool(cfg.get("password_login")) and _first(query, "password") == "1":
@@ -1291,8 +1291,8 @@ def _serve_listing(start_response, cfg, state):
     )
     page = (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-        "<title>Program data files</title></head><body>"
-        "<h1>Program data files</h1><ul>\n%s\n</ul></body></html>" % items
+        "<title>Scheduler data files</title></head><body>"
+        "<h1>Scheduler data files</h1><ul>\n%s\n</ul></body></html>" % items
     )
     return _html(start_response, "200 OK", page)
 
@@ -1559,7 +1559,7 @@ def application(environ, start_response):
         return _text(
             with_cors,
             "500 Internal Server Error",
-            "The program system is not configured yet. " + str(exc),
+            "The scheduler is not configured yet. " + str(exc),
         )
     except Exception:
         live_data.log(
@@ -1569,7 +1569,7 @@ def application(environ, start_response):
         return _text(
             with_cors,
             "500 Internal Server Error",
-            "The program system had an unexpected problem.",
+            "The scheduler had an unexpected problem.",
         )
     finally:
         live_data.log(

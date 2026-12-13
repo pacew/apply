@@ -1,4 +1,8 @@
-# NEFFA Program System: server
+# NEFFA Scheduler: server
+
+The user-facing name is **NEFFA Scheduler**: what a chair reads says Scheduler.
+The code, the URL (`/program.py/`) and the address `program@neffa.org` keep
+their names, and so do the tables and settings.
 
 This is the Python server that puts the program committee's booking canvas on
 `apply.neffa.org`, backed by live data.  The canvas is still the prototype and

@@ -40,7 +40,7 @@ def main() -> int:
     parser.add_argument(
         "--base",
         default="https://apply.neffa.org/program.py",
-        help="base URL of the program system",
+        help="base URL of the Scheduler",
     )
     parser.add_argument(
         "--out",

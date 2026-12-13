@@ -217,7 +217,7 @@ $body .= mklink ("new performers", "new.php");
 $body .= " | ";
 $body .= mklink ("sound permissions", "sound_permissions.php");
 $body .= " | ";
-$body .= mklink ("program", "program.py/");
+$body .= mklink ("scheduler", "program.py/");
 $body .= "</div>\n";
 
 $body .= "<div>\n";

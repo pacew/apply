@@ -198,7 +198,7 @@ def login_cookie_path(script_name: str) -> str:
 LOGIN_TEMPLATE = Template("""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NEFFA Program System</title>
+<title>NEFFA Scheduler</title>
 <style>
 :root { color-scheme: light; }
 body { margin: 0; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -219,7 +219,7 @@ button:hover { background: #264355; }
 footer { margin-top: 1.25rem; color: #6b665c; font-size: .85rem; }
 </style></head>
 <body><main>
-<h1>NEFFA Program System</h1>
+<h1>NEFFA Scheduler</h1>
 <p>This area holds the program committee's working data. Enter the committee password.</p>
 <p class="hint">Your festival year and test/production choices are under Settings after sign-in.</p>
 $error_html
@@ -229,7 +229,7 @@ $error_html
   <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
   <button type="submit">Sign in</button>
 </form>
-<footer>NEFFA Program System. The password is shared by the program committee.</footer>
+<footer>NEFFA Scheduler. The password is shared by the program committee.</footer>
 </main></body></html>""")
 
 
@@ -284,7 +284,7 @@ def valid_email(value: str) -> bool:
 EMAIL_LOGIN_TEMPLATE = Template("""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NEFFA Program System</title>
+<title>NEFFA Scheduler</title>
 <style>
 :root { color-scheme: light; }
 body { margin: 0; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -309,7 +309,7 @@ button:hover { background: #264355; }
 footer { margin-top: 1.25rem; color: #6b665c; font-size: .85rem; }
 </style></head>
 <body><main>
-<h1>NEFFA Program System</h1>
+<h1>NEFFA Scheduler</h1>
 <p>Enter your email address and we will send you a sign-in link.</p>
 $notice_html
 $error_html
@@ -320,7 +320,7 @@ $error_html
   <button type="submit">Login</button>
 </form>
 $password_link_html
-<footer>NEFFA Program System. A sign-in link lasts 15 minutes.</footer>
+<footer>NEFFA Scheduler. A sign-in link lasts 15 minutes.</footer>
 </main></body></html>""")
 
 

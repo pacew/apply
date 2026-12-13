@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Set one of the two committee passwords for the NEFFA program system.
+"""Set one of the two committee passwords for the NEFFA Scheduler.
 
 Run this on the server, as the account that owns the files:
 
