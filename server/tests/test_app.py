@@ -966,6 +966,16 @@ class AppTests(unittest.TestCase):
         self.assertEqual(row["evids"], ["T297b"])
         self.assertEqual(row["version"], 1)
 
+    def test_a_what_if_copy_keeps_wi_and_del_in_the_store(self):
+        cookie, csrf = self.chair_with_roles()
+        self.created_event(cookie, csrf, **{"wi": "T1282d+T441b", "del": True})
+        _, _, raw = self.call(
+            "GET", "/api/v1/grid", query="year=2027&test=0", cookie=cookie
+        )
+        row = json.loads(raw.decode("utf-8"))["events"][0]
+        self.assertEqual(row["wi"], "T1282d+T441b")
+        self.assertTrue(row["del"])
+
     def test_a_patch_takes_the_version_and_a_stale_one_is_refused(self):
         cookie, csrf = self.chair_with_roles()
         created = self.created_event(cookie, csrf)

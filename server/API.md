@@ -467,6 +467,14 @@ cut's lock, `l` the linked evids, `fam` a Dance Family placeholder, `o` the
 order inside a block, and `ap` the app id of each evid, in `evids` order and as
 strings.
 
+`wi` and `del` are the what-if copy's fields (SYNC-19, added 2026-12-14):
+`wi` is the key of the official event the copy stands for, the official event's
+evids joined with `+` (so `"T1282d+T441b"`), and `del` is `true` on a copy that
+stands for a deleted official event.  The page keeps both; the store carries
+them unchanged and returns them only when set, as the page does.  Without them
+an edited official event would appear twice after a reload and a deleted one
+would come back.
+
 `kind` is not stored: it is derived from `na` (`ph` gives `placeholder`, `set`,
 `strike` or `jam` gives `block`, anything else gives `event`).  `start` is
 minutes after midnight.  A hall is always its stable id (CFG-14); a placeholder
@@ -570,7 +578,8 @@ application's tags, and the audit records it.
 ### What the server checks
 
 - Shape: required fields, types, `kind` in its set, whole numbers for `start`
-  and `length`, non-empty strings in `evids`, an override's `reason` present.
+  and `length`, non-empty strings in `evids`, `wi` text and `del` true or
+  absent, an override's `reason` present.
 - The hall: `hallId` must be one in the served `config.json`.
 - Nothing else.  No day-hour check, no conflict, no track rule, no lock, no
   stage rule.  The page's refusals stay in the page, and a script that writes
@@ -749,7 +758,7 @@ All new tables are in the apply MySQL database and take the `p_` prefix.
 | `p_user_roles` | email, role | next |
 | `p_login_tokens` | sha256 of a sign-in token, email, expiry, used at | now |
 | `p_sessions` | sha256 of the session id, email, main role, CSRF token, expiry, seen | now |
-| `p_events` | year, test, day, hall id, start, length, evids, `na`, note, `lk`, `l`, `fam`, `o`, `ap`, version, deleted (`kind` is derived, not stored) | next |
+| `p_events` | year, test, day, hall id, start, length, evids, `na`, note, `lk`, `l`, `fam`, `o`, `ap`, `wi`, `del`, version, deleted (`kind` is derived, not stored) | built |
 | `p_overrides` | key, reason, by, acc, cross, evs, notified, pc, version | next |
 | `p_marks` | evid, year, test (Not This Year) | next |
 | `p_workflow` | year, test, stage, stv, flagged, version | next |

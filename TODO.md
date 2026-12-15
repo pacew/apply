@@ -113,6 +113,10 @@ The full decision list is at the top of `server/API.md`.  The order to build it:
       show its shared control only to people who may use it; a chair's write is
       `403 store_closed`.  Chairs' browser saves are untouched.  Production has
       neither the schema nor this code yet.
+- [x] `wi` and `del` on event rows (2026-12-14, Lynn's question): the
+      what-if copy's key and its deleted-official flag are carried and returned
+      only when set.  `p_events` has the two columns; the dev database was
+      altered in place (production too once the code is pushed).
 - [x] Events are in the store (2026-12-13): `p_events` and `p_audit` from
       `server/grid_schema.sql`, with `GET /api/v1/grid`, create, patch,
       tombstone and restore, the no-op rule, the role header and the audit

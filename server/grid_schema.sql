@@ -5,6 +5,10 @@
 -- One row set per year and test.  This first cut holds the events and their
 -- audit rows; the companions (overrides, marks, workflow, review, tags and
 -- pairs) arrive next.  Re-running the file is harmless.
+--
+-- A database created before wi and del arrived needs, once:
+--   alter table p_events add column wi varchar(64) not null default '',
+--     add column del tinyint not null default 0;
 
 create table if not exists p_events (
   id          bigint auto_increment primary key,
@@ -22,6 +26,8 @@ create table if not exists p_events (
   fam         tinyint     not null default 0,
   o           int         null,
   ap          text        null,
+  wi          varchar(64) not null default '',
+  del         tinyint     not null default 0,
   version     int         not null default 1,
   deleted     tinyint     not null default 0,
   updated_at  timestamp   not null default current_timestamp on update current_timestamp,

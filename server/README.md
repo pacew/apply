@@ -83,6 +83,9 @@ button for anyone who may not use it, and a chair's write is
 saving in their browser exactly as they do now; nothing about their work
 changes while this is `"admin"`.
 
+Event rows carry the page's extra fields unchanged: `na`, `lk`, `l`, `fam`,
+`o`, `ap`, and the what-if copy's `wi` and `del` (SYNC-19, added 2026-12-14).
+
 The companions (overrides, marks, workflow, review, tags, pairs) and the batch
 call come next, as `API.md` describes.  The page does not call any of this yet.
 

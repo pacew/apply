@@ -104,9 +104,11 @@ def clean_event(body, *, partial):
         ("fam", "flag"),
         ("o", "order"),
         ("ap", "apps"),
+        ("wi", "whatif"),
+        ("del", "flag"),
     ):
         if name not in body:
-            if partial or kind in ("na", "note", "flag", "links", "order", "apps"):
+            if partial or kind in ("na", "note", "flag", "links", "order", "apps", "whatif"):
                 continue
             if kind == "evids":
                 raise Invalid("an event needs evids.")
@@ -136,7 +138,7 @@ def clean_event(body, *, partial):
         elif kind == "note":
             out["note"] = _text(value, "note", MAX_NOTE) if value is not None else ""
         elif kind == "flag":
-            out["lk" if name == "lk" else "fam"] = _flag(value)
+            out["del" if name == "del" else ("lk" if name == "lk" else "fam")] = _flag(value)
         elif kind == "links":
             out["l"] = _evid_list(value, "l") if value else []
         elif kind == "order":
@@ -148,6 +150,8 @@ def clean_event(body, *, partial):
                 raise Invalid("ap must be a list of app ids.")
             else:
                 out["ap"] = [_text(item, "ap", 16) for item in value]
+        elif kind == "whatif":
+            out["wi"] = _text(value, "wi", 64) if value is not None else ""
     return out
 
 
@@ -164,13 +168,18 @@ def check_event(event):
 
 
 def _same(before, after):
-    keys = ("day", "hallId", "start", "length", "evids", "na", "note", "lk", "l", "fam", "o", "ap")
+    keys = _event_keys()
     return all(before.get(key) == after.get(key) for key in keys)
 
 
 def _event_row(row):
-    """A stored row as the API returns it."""
-    return {
+    """A stored row as the API returns it.
+
+    wi and del are the what-if copy's fields (SYNC-19): the key of the official
+    event the copy stands for, and true on a copy that stands for a deleted
+    official event.  They are sent only when set, as the page keeps them.
+    """
+    out = {
         "id": row["id"],
         "year": row["year"],
         "test": row["test"],
@@ -192,6 +201,11 @@ def _event_row(row):
         "updatedBy": row["updatedBy"],
         "updatedRole": row["updatedRole"],
     }
+    if row.get("wi"):
+        out["wi"] = row["wi"]
+    if row.get("del"):
+        out["del"] = True
+    return out
 
 
 # ---------------------------------------------------------------------- memory
@@ -259,6 +273,8 @@ class MemoryGridStore:
             "fam": 0,
             "o": None,
             "ap": [],
+            "wi": "",
+            "del": 0,
             **fields,
             "version": 1,
             "deleted": 0,
@@ -315,7 +331,10 @@ class MemoryGridStore:
 
 
 def _event_keys():
-    return ("day", "hallId", "start", "length", "evids", "na", "note", "lk", "l", "fam", "o", "ap")
+    return (
+        "day", "hallId", "start", "length", "evids", "na", "note",
+        "lk", "l", "fam", "o", "ap", "wi", "del",
+    )
 
 
 # ----------------------------------------------------------------------- mysql
@@ -342,8 +361,8 @@ class MySQLGridStore:
     def grid(self, year, test):
         rows = self._rows(
             "select id, year, test, day, hall_id, start, length, evids, na, note, "
-            "lk, l, fam, o, ap, version, deleted, updated_at, updated_by, updated_role "
-            "from p_events where year = %d and test = %d and deleted = 0 "
+            "lk, l, fam, o, ap, version, deleted, updated_at, updated_by, updated_role, "
+            "wi, del from p_events where year = %d and test = %d and deleted = 0 "
             "order by id" % (year, test)
         )
         events = []
@@ -373,6 +392,8 @@ class MySQLGridStore:
                         "updatedAt": r[17],
                         "updatedBy": r[18],
                         "updatedRole": r[19],
+                        "wi": r[20] if len(r) > 20 else "",
+                        "del": int(r[21]) if len(r) > 21 and r[21] not in ("", "NULL", None) else 0,
                     }
                 )
             )
@@ -391,8 +412,8 @@ class MySQLGridStore:
     def _row(self, event_id):
         rows = self._rows(
             "select id, year, test, day, hall_id, start, length, evids, na, note, "
-            "lk, l, fam, o, ap, version, deleted, updated_at, updated_by, updated_role "
-            "from p_events where id = %d" % event_id
+            "lk, l, fam, o, ap, version, deleted, updated_at, updated_by, updated_role, "
+            "wi, del from p_events where id = %d" % event_id
         )
         if not rows or len(rows[0]) < 20:
             raise NotFound()
@@ -418,6 +439,8 @@ class MySQLGridStore:
             "updatedAt": r[17],
             "updatedBy": r[18],
             "updatedRole": r[19],
+            "wi": r[20] if len(r) > 20 else "",
+            "del": int(r[21]) if len(r) > 21 and r[21] not in ("", "NULL", None) else 0,
         }
 
     def _audit(self, year, test, actor, role, entity, entity_id, op, before, after):
@@ -448,13 +471,16 @@ class MySQLGridStore:
             "fam": 0,
             "o": None,
             "ap": [],
+            "wi": "",
+            "del": 0,
             **fields,
         }
         check_event(event)
         rows = self._rows(
             "insert into p_events "
             "(year, test, day, hall_id, start, length, evids, na, note, lk, l, fam, o, ap, "
-            "updated_by, updated_role) values (%d, %d, %s, %s, %d, %d, %s, %s, %s, %d, %s, %d, %s, %s, %s, %s); "
+            "wi, del, updated_by, updated_role) "
+            "values (%d, %d, %s, %s, %d, %d, %s, %s, %s, %d, %s, %d, %s, %s, %s, %d, %s, %s); "
             "select last_insert_id();"
             % (
                 year,
@@ -471,6 +497,8 @@ class MySQLGridStore:
                 event["fam"],
                 "null" if event["o"] is None else int(event["o"]),
                 auth_store.sql_text(json.dumps(event["ap"])),
+                auth_store.sql_text(event["wi"]),
+                event["del"],
                 auth_store.sql_text(actor),
                 auth_store.sql_text(role),
             )
@@ -499,6 +527,7 @@ class MySQLGridStore:
         rows = self._rows(
             "update p_events set day = %s, hall_id = %s, start = %d, length = %d, "
             "evids = %s, na = %s, note = %s, lk = %d, l = %s, fam = %d, o = %s, ap = %s, "
+            "wi = %s, del = %d, "
             "version = version + 1, updated_by = %s, updated_role = %s "
             "where id = %d and version = %d; select row_count();"
             % (
@@ -514,6 +543,8 @@ class MySQLGridStore:
                 merged["fam"],
                 "null" if merged["o"] is None else int(merged["o"]),
                 auth_store.sql_text(json.dumps(merged["ap"])),
+                auth_store.sql_text(merged["wi"]),
+                merged["del"],
                 auth_store.sql_text(actor),
                 auth_store.sql_text(role),
                 event_id,

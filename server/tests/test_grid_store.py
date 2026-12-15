@@ -60,6 +60,20 @@ class CleanEventTests(unittest.TestCase):
             with self.assertRaises(grid_store.Invalid, msg=field):
                 grid_store.clean_event(body, partial=False)
 
+    def test_wi_and_del_are_carried(self):
+        clean = grid_store.clean_event(dict(EVENT, **{"wi": "T1282d+T441b", "del": True}), partial=False)
+        self.assertEqual(clean["wi"], "T1282d+T441b")
+        self.assertEqual(clean["del"], 1)
+        absent = grid_store.clean_event(dict(EVENT), partial=False)
+        self.assertNotIn("wi", absent)
+        self.assertNotIn("del", absent)
+
+    def test_bad_wi_and_del_are_refused(self):
+        with self.assertRaises(grid_store.Invalid):
+            grid_store.clean_event(dict(EVENT, wi=12), partial=False)
+        with self.assertRaises(grid_store.Invalid):
+            grid_store.clean_event(dict(EVENT, **{"del": "yes"}), partial=False)
+
     def test_the_placeholder_kinds(self):
         for kind in ("", "ph", "set", "strike", "jam"):
             body = dict(EVENT, na=kind)
@@ -95,6 +109,29 @@ class MemoryGridTests(unittest.TestCase):
         self.assertEqual(row["na"], "ph")
         self.assertEqual(row["version"], 1)
         self.assertEqual(created["id"], row["id"])
+
+    def test_a_what_if_copy_keeps_wi_and_del(self):
+        self.create(**{"wi": "T1282d+T441b", "del": True})
+        row = self.store.grid(2027, 0)["events"][0]
+        self.assertEqual(row["wi"], "T1282d+T441b")
+        self.assertTrue(row["del"])
+        plain = self.create()
+        fields = {
+            key: value
+            for key, value in self.store.grid(2027, 0)["events"][1].items()
+            if key in ("wi", "del")
+        }
+        self.assertEqual(fields, {})
+        self.assertEqual(plain["version"], 1)
+
+    def test_a_patch_can_clear_del_and_wi(self):
+        created = self.create(**{"wi": "T1282d+T441b", "del": True})
+        self.store.patch_event(
+            created["id"], {"del": False, "wi": ""}, 1, "chair@example.org", "T"
+        )
+        row = self.store.grid(2027, 0)["events"][0]
+        self.assertNotIn("del", row)
+        self.assertNotIn("wi", row)
 
     def test_a_patch_bumps_the_version_and_the_sequence(self):
         created = self.create()
@@ -176,6 +213,7 @@ class MySQLGridTests(unittest.TestCase):
             grid = self.store.grid(2027, 0)
         sql = " ".join(call[0][0] for call in run.call_args_list)
         self.assertIn("from p_events", sql)
+        self.assertIn("wi, del", sql)
         self.assertIn("max(seq)", sql)
         self.assertEqual(grid["seq"], 4)
         self.assertEqual(grid["events"][0]["hallId"], "h-01")
@@ -187,6 +225,7 @@ class MySQLGridTests(unittest.TestCase):
         self.assertIn("insert into p_events", sql)
         self.assertIn("last_insert_id", sql)
         self.assertIn("insert into p_audit", sql)
+        self.assertIn("wi, del", sql)
         self.assertEqual(created, {"id": 7, "tmpId": 5, "version": 1})
 
     def test_patch_names_the_version_it_read(self):
